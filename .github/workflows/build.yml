@@ -14,8 +14,19 @@ jobs:
         run: curl -fsSL -o minimp3.h https://raw.githubusercontent.com/lieff/minimp3/master/minimp3.h
 
       - name: Build with PSPSDK
+        id: build
         shell: bash
-        run: docker run --rm -v "$PWD":/src -w /src pspdev/pspdev:latest make 2>&1 | tee build.log
+        run: |
+          set +e
+          docker run --rm -v "$PWD":/src -w /src pspdev/pspdev:latest make > build.log 2>&1
+          echo "rc=$?" >> "$GITHUB_OUTPUT"
+          tail -n 40 build.log
+
+      - name: Show build errors
+        if: always()
+        shell: bash
+        run: |
+          grep -iE "error|undefined|cannot find|no such|fatal|\*\*\*|not found" build.log | head -14 | sed 's/%/%25/g' | cut -c1-230 | while IFS= read -r l; do echo "::error::$l"; done || true
 
       - name: Upload plugin
         if: always()
@@ -26,3 +37,7 @@ jobs:
             mp3play_stable.prx
             mp3play.ini
             build.log
+
+      - name: Fail if build failed
+        if: steps.build.outputs.rc != '0'
+        run: exit 1
