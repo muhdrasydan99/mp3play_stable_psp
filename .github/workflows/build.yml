@@ -1,0 +1,28 @@
+name: Build PSP plugin
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download minimp3 (CC0 MP3 decoder)
+        run: curl -fsSL -o minimp3.h https://raw.githubusercontent.com/lieff/minimp3/master/minimp3.h
+
+      - name: Build with PSPSDK
+        shell: bash
+        run: docker run --rm -v "$PWD":/src -w /src pspdev/pspdev:latest make 2>&1 | tee build.log
+
+      - name: Upload plugin
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mp3play_stable
+          path: |
+            mp3play_stable.prx
+            mp3play.ini
+            build.log
