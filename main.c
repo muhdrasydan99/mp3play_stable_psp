@@ -640,6 +640,7 @@ static struct {
    samples that are currently being played and sounds like constant crackle. */
 static short g_acc[2][OUT_SAMPLES * 2] __attribute__((aligned(64)));
 static int g_accn, g_accbuf, g_audio_on, g_audio_hz;
+static int g_audio_src = 1, g_audio_ch = -1, g_audio_warn;
 
 /* Persist the volume, the mode and, when enabled, the current track and byte
    position.  Only the music thread calls this, so it never seeks the file
@@ -715,14 +716,19 @@ static void set_title(const char *rel)
 static void audio_release(void)
 {
     if (g_audio_on) {
-        int tries;
-        /* Release can fail while a buffer is still armed; wait for it to
-           finish so the channel is actually free for the next reserve. */
-        for (tries = 0; tries < 50; tries++) {
-            if (sceAudioSRCChRelease() >= 0) break;
-            sceKernelDelayThread(10000);
+        if (g_audio_src) {
+            int tries;
+            /* Release can fail while a buffer is still armed; wait for it to
+               finish so the channel is actually free for the next reserve. */
+            for (tries = 0; tries < 50; tries++) {
+                if (sceAudioSRCChRelease() >= 0) break;
+                sceKernelDelayThread(10000);
+            }
+            if (tries >= 50) logmsg("audio release failed");
+        } else if (g_audio_ch >= 0) {
+            sceAudioChRelease(g_audio_ch);
+            g_audio_ch = -1;
         }
-        if (tries >= 50) logmsg("audio release failed");
         g_audio_on = 0;
     }
     g_accn = 0;
@@ -739,31 +745,56 @@ static int hz_ok(int hz)
 
 static int audio_ensure(int hz)
 {
-    int tries;
+    int tries, rc = 0;
     if (g_audio_on && g_audio_hz == hz) return 1;
     audio_release();
     for (tries = 0; tries < 20; tries++) {
-        if (sceAudioSRCChReserve(OUT_SAMPLES, hz, 2) >= 0) {
+        rc = sceAudioSRCChReserve(OUT_SAMPLES, hz, 2);
+        if (rc >= 0) {
             g_audio_on = 1;
+            g_audio_src = 1;
             g_audio_hz = hz;
+            if (g_audio_warn) { g_audio_warn = 0; logmsg("audio: SRC channel back"); }
             return 1;
         }
         sceKernelDelayThread(10000);
     }
-    logmsg("audio reserve failed");
+    /* Only one SRC channel exists system wide.  Games that stream their own
+       music (Midnight Club, The Warriors, ...) keep it for the whole session,
+       so the reserve above never succeeds and the plugin stayed silent.
+       A normal audio channel still plays the samples, fixed at 44.1 kHz. */
+    for (tries = 0; tries < 8; tries++) {
+        if (sceAudioChReserve(tries, OUT_SAMPLES, PSP_AUDIO_FORMAT_STEREO) < 0) continue;
+        g_audio_ch  = tries;
+        g_audio_src = 0;
+        g_audio_on  = 1;
+        g_audio_hz  = hz;
+        if (!g_audio_warn) {
+            g_audio_warn = 1;
+            logmsg("audio: SRC busy 0x%08X, channel %d", (unsigned)rc, tries);
+            set_status("AUDIO ALT");
+        }
+        return 1;
+    }
+    if (!g_audio_warn) {
+        g_audio_warn = 1;
+        logmsg("audio reserve failed 0x%08X hz=%d", (unsigned)rc, hz);
+        set_status("AUDIO BUSY");
+    }
     return 0;   /* busy: caller retries */
 }
 
 static void flush_acc(void)
 {
-    int v = (g_vol * 0x8000) / 100;
+    int v = (g_vol * 0x8000) / 100, rc;
     short *buf = g_acc[g_accbuf];
     if (g_accn == 0) return;
     sceKernelDcacheWritebackRange(buf, sizeof(g_acc[g_accbuf]));
-    if (sceAudioSRCOutputBlocking(v, buf) < 0) {
-        logmsg("audio output failed");
-        sceAudioSRCChRelease();         /* make sure the channel is free */
-        g_audio_on = 0;
+    if (g_audio_src) rc = sceAudioSRCOutputBlocking(v, buf);
+    else             rc = sceAudioOutputBlocking(g_audio_ch, v, buf);
+    if (rc < 0) {
+        logmsg("audio output failed 0x%08X", (unsigned)rc);
+        audio_release();                /* make sure the channel is free */
         g_accbuf = 0;
         g_accn = 0;
         sceKernelDelayThread(100000);
