@@ -13,7 +13,7 @@ Inspired by [MP3PlayerPlugin on GameBrew](https://www.gamebrew.org/wiki/MP3Playe
 - Supports up to **4096 tracks**. Subfolders are scanned and the list is sorted A-Z.
 - The last listening mode (NORMAL / LOOP / SHUFFLE), the volume set with NOTE + UP / DOWN and, while `RESUME_LAST=1`, the last track with its position are saved to `ms0:/seplugins/mp3play_state.ini` and restored on the next session, so every game or XMB start continues with the same settings. Delete that file to fall back to `MODE=` / `VOLUME=` in the ini.
 - `STOP_AT_END=1` (the default) makes NORMAL and SHUFFLE stop after the last track instead of wrapping straight into the first one. The list rewinds to the top, so pressing NOTE + CIRCLE starts the first track again (no second press needed). Set `STOP_AT_END=0` for the old endless wrap-around. LOOP is not affected because it repeats the current track.
-- The audio channel is released on pause or sleep. If a game is using the channel, the plugin waits and retries instead of crashing.
+- The audio channel is released on pause or sleep. Games that stream their own music (Midnight Club, The Warriors, Obscure) hold the single hardware SRC channel for the whole session, so the plugin falls back to a free normal audio channel (0-7) instead of staying silent.
 - Broken or unusual files are skipped without killing the plugin.
 - Overlay is one line of small white text with a hard black shadow (no box) in the top-left corner. It is checked about every 1 ms through the uncached VRAM alias and repainted immediately when the game erases it or switches framebuffers. It can be turned off completely (`OVERLAY_SECONDS=0`).
 - Pressing a button briefly replaces that line (~1.5 s) with the result: `VOL 60`, `MODE LOOP`, `PLAY`/`PAUSE`, `LOCKED`/`UNLOCKED`, then it goes back to the song title. Every status uses a tiny static buffer: no allocation and no extra work on the audio path.
@@ -64,6 +64,7 @@ In SHUFFLE, pressing PLAY opens a **random** track instead of the first file in 
 - MP3 only. ID3v2 tags are skipped; the title shown is the file name.
 - Button combinations are still seen by the game (the plugin does not filter input). Pick combinations that include NOTE to avoid conflicts.
 - The overlay is drawn into the framebuffer that is currently displayed and checked about every 1 ms. If a game is so busy that the plugin thread gets no CPU, the text can disappear for a few milliseconds before it is painted again. A 100% fix would require hooking `sceDisplaySetFrameBuf`.
+- The fallback audio channel runs at a fixed 44.1 kHz, so 48 kHz / 22.05 kHz files play slightly fast or slow while it is active. Files at 44.1 kHz are exact. The overlay shows AUDIO ALT when the fallback is in use and AUDIO BUSY when no channel is free.
 - The code has been tested on real hardware (audio OK). On some games the overlay may still need tuning.
 
 minimp3 license: CC0 (public domain), downloaded during the build.
