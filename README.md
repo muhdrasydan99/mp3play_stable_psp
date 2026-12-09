@@ -1,4 +1,4 @@
-# Mp3PlayerStable (PSP 3000 + ARK)
+# Mp3PlayerStable (PSP 3000 + ARK-5)
 
 A background MP3 player plugin for the PSP, written from scratch with **stability** as the first priority.
 
