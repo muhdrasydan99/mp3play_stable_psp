@@ -355,6 +355,7 @@ static void load_cfg(void)
 
 /* ----------------------------------------------------------------- globals */
 static volatile int g_cfg_ready, g_exit, g_suspend, g_idle, g_locked;
+static int g_state_unread;              /* saved state could not be read    */
 static volatile int g_state = ST_STOP, g_mode = MODE_NORMAL, g_vol = 60;
 static int  g_end_stop;                 /* stopped at the end of the list  */
 static volatile u32 g_show_until;
@@ -390,7 +391,7 @@ static int  g_fails;
    delete the file to fall back to the ini.  Any I/O error is ignored: the
    plugin still runs with the ini values if the file cannot be read or
    written. */
-static void load_state(void)
+static int load_state(void)
 {
     static char buf[256];
     SceUID fd;
@@ -398,10 +399,16 @@ static void load_state(void)
     char *p;
 
     fd = sceIoOpen(STATE_PATH, PSP_O_RDONLY, 0);
-    if (fd < 0) return;
+    if (fd < 0) {
+        /* No saved state yet is normal.  Any other error means the Memory
+           Stick is not answering yet (right after a VSH reset it can still be
+           mounting); report it so the caller retries instead of starting with
+           the ini defaults and overwriting the file. */
+        return ((u32)fd == 0x80010002u);    /* PSP ENOENT */
+    }
     n = sceIoRead(fd, buf, sizeof(buf) - 1);
     sceIoClose(fd);
-    if (n <= 0) return;
+    if (n <= 0) return 1;
     buf[n] = 0;
 
     p = buf;
@@ -429,6 +436,7 @@ static void load_state(void)
             g_resume_pos = (u32)strtol(line + 4, NULL, 10);
         }
     }
+    return 1;
 }
 
 static void logmsg(const char *fmt, ...)
@@ -643,6 +651,13 @@ static void save_state(void)
     int n = 0, fd;
     const char *m;
 
+    /* Never write before mp3play.ini and the previous state were read, and
+       never write when the state file exists but could not be read: an
+       instance that is unloaded straight away, or one that started while the
+       Memory Stick was still busy, would otherwise replace a good saved state
+       (mode, volume, track) with these defaults. */
+    if (!g_cfg_ready || g_state_unread) return;
+
     n += snprintf(b + n, sizeof(b) - n, "VOL=%d\n", g_vol);
     if (cfg.remember_mode) {
         m = (g_mode == MODE_LOOP) ? "LOOP" :
@@ -655,9 +670,10 @@ static void save_state(void)
     }
     if (n <= 0) return;
     fd = sceIoOpen(STATE_PATH, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
-    if (fd < 0) return;
+    if (fd < 0) { logmsg("state save failed 0x%08X", (unsigned)fd); return; }
     sceIoWrite(fd, b, n);
     sceIoClose(fd);
+    logmsg("state saved: mode=%d vol=%d", g_mode, g_vol);
 }
 
 /* The last track of the list finished while STOP_AT_END is on: park the
@@ -940,9 +956,11 @@ static int music_thread(SceSize args, void *argp)
         }
         if (g_state == ST_PLAY && !scanned) {
             scan_all();
-            scanned = 1;
+            scanned = (g_count > 0);
             last_mode = MODE_NORMAL;
-            if (g_count == 0) g_state = ST_STOP;
+            /* Nothing found: scan again on the next PLAY (the stick may have
+               been slow), instead of staying empty for the whole session. */
+            if (g_count == 0) { g_state = ST_STOP; logmsg("no tracks in %s", cfg.dir); }
         }
         if ((res & (EV_NEXT | EV_PREV)) && scanned && g_count > 0) {
             int was_end = g_end_stop;
@@ -1313,22 +1331,32 @@ static int ctrl_thread(SceSize args, void *argp)
 {
     SceCtrlData pad;
     u32 prev = 0, autostart_at = 0, last_pad = 0;
-    int h_up = 0, h_dn = 0, h_dummy = 0, i, active = 0;
+    int h_up = 0, h_dn = 0, h_dummy = 0, i, ok, active = 0;
     (void)args; (void)argp;
 
     for (i = 0; i < 40 && !g_exit && !ms_ready(); i++) sceKernelDelayThread(250000);
     load_cfg();
-    load_state();                       /* mode used in the previous session */
+    /* Volume, mode and the last track come from the state file.  Right after a
+       VSH reset or a game start the Memory Stick can still be busy, so retry
+       for a few seconds before falling back to the ini values. */
+    ok = 0;
+    for (i = 0; i < 20 && !g_exit; i++) {
+        if ((ok = load_state())) break;
+        sceKernelDelayThread(250000);
+    }
+    g_state_unread = !ok;       /* keep the old file instead of overwriting it */
     g_vol = cfg.volume;
     g_mode = cfg.mode;
     if (g_music >= 0) sceKernelChangeThreadPriority(g_music, cfg.prio);
     if (cfg.log) {
         SceUID f = sceIoOpen(LOG_PATH, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
         if (f >= 0) sceIoClose(f);
-        logmsg("Mp3PlayerStable started, dir=%s", cfg.dir);
+        logmsg("Mp3PlayerStable started (build %s %s), dir=%s", __DATE__, __TIME__, cfg.dir);
     }
     g_cfg_ready = 1;
     logmsg("cfg ready, dir=%s log=%d", cfg.dir, cfg.log);
+    logmsg("state: mode=%d vol=%d resume=%d rm=%d rl=%d",
+           g_mode, g_vol, g_resume_rel[0] ? 1 : 0, cfg.remember_mode, cfg.resume_last);
     if (cfg.autostart) autostart_at = sceKernelGetSystemTimeLow() + 3000000u;
 
     while (!g_exit) {

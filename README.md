@@ -53,8 +53,10 @@ In SHUFFLE, pressing PLAY opens a **random** track instead of the first file in 
 
 **Testing advice:** start with `game.txt` only, and remove any old music plugin lines from `game.txt` and `vsh.txt`. Never run two music plugins at the same time.
 
+**After updating the plugin, delete `ms0:/seplugins/mp3play_state.ini` once.** The old file was written by the previous version and is still read, but starting from a fresh one guarantees the new keys (`VOL=`, `STOP_AT_END` behaviour) are written in the current format. If a state file cannot be read at startup (Memory Stick still busy), the plugin now retries for a few seconds and then **keeps the old file untouched** instead of overwriting it with defaults.
+
 ## If something goes wrong
-- Set `LOG=1` in `mp3play.ini`, reproduce the problem, then send `ms0:/seplugins/mp3play_log.txt`.
+- Set `LOG=1` in `mp3play.ini`, reproduce the problem, then send `ms0:/seplugins/mp3play_log.txt`. The log starts with the build date and time, logs what was read from the state file at startup (`state: mode=... vol=...`) and, when the state can be written, `state saved: mode=... vol=...`. If neither line appears, the state file could not be read or written and `state save failed 0x........` shows the error code.
 - Tell me which game it was and when it crashed (loading, pressing a button, changing track, sleep).
 - If a game feels slow, try `PRIORITY=0x30` or lower-bitrate files (128 kbps).
 
