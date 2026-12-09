@@ -1,58 +1,63 @@
 # Mp3PlayerStable (PSP 3000 + ARK)
 
-Plugin MP3 untuk PSP, ditulis baru dari kosong dengan fokus kepada **stability**.
+A background MP3 player plugin for the PSP, written from scratch with **stability** as the first priority.
 
-## Apa yang berbeza daripada plugin lama
-- Tiada hook pada display, audio atau kawalan. Plugin cuma baca butang dan main audio sendiri.
-- Semua memori statik (sekitar 250 KB dalam ruang plugin). Tiada `malloc` dan tiada memori diambil daripada game.
-- Decoder MP3 software (minimp3), jadi tak bergantung pada `avcodec`/`audiocodec`/EDRAM yang selalu bertembung dengan game.
-- Sokong sehingga **4096 lagu** (jauh lebih daripada 1000). Subfolder diimbas dan senarai disusun A-Z.
-- Channel audio dilepaskan bila pause atau sleep. Kalau game sedang guna channel tu, plugin tunggu dan cuba semula, bukan crash.
-- Lagu rosak atau format pelik dilangkau, tidak mematikan plugin.
-- Overlay hanya dilukis jika framebuffer sah (dalam VRAM). Boleh dimatikan sepenuhnya (`OVERLAY_SECONDS=0`).
+## Why this exists
+Inspired by [MP3PlayerPlugin on GameBrew](https://www.gamebrew.org/wiki/MP3PlayerPlugin_PSP). That plugin is outdated and has bugs, so this project is a clean rewrite focused on stability, low memory use and not crashing games.
 
-## Kawalan lalai
-Tahan butang **NOTE** (butang bunyi di sebelah skrin) dan tekan:
+## What makes it different
+- No hooks on display, audio or controls. The plugin only reads the pad and plays audio itself.
+- All memory is static (about 270 KB of buffers inside the plugin image). No `malloc`, and nothing is taken from the game's memory.
+- Software MP3 decoder (minimp3), so it never depends on `avcodec`/`audiocodec`/EDRAM, which are the usual source of conflicts with games.
+- Double-buffered audio output: new samples go into one buffer while the hardware is still reading the other, so audio does not crackle.
+- Supports up to **4096 tracks**. Subfolders are scanned and the list is sorted A-Z.
+- The audio channel is released on pause or sleep. If a game is using the channel, the plugin waits and retries instead of crashing.
+- Broken or unusual files are skipped without killing the plugin.
+- Overlay is one line of small white text with a hard black shadow (no box) in the top-left corner. It is checked about every 1 ms through the uncached VRAM alias and repainted immediately when the game erases it or switches framebuffers. It can be turned off completely (`OVERLAY_SECONDS=0`).
+- Pressing a button briefly replaces that line (~1.5 s) with the result: `VOL 60`, `MODE LOOP`, `PLAY`/`PAUSE`, `LOCKED`/`UNLOCKED`, then it goes back to the song title. Every status uses a tiny static buffer: no allocation and no extra work on the audio path.
 
-| Kombinasi | Fungsi |
+## Default controls
+Hold **NOTE** (the sound button next to the screen) and press:
+
+| Combination | Action |
 |---|---|
 | NOTE + CIRCLE | Play / Pause |
-| NOTE + R_TRI | Lagu seterusnya |
-| NOTE + L_TRI | Lagu sebelumnya |
-| NOTE + UP / DOWN | Volume naik / turun |
-| NOTE + SQUARE | Tukar mod: NORMAL, LOOP, RANDOM |
-| NOTE + TRIANGLE | Papar info lagu |
-| NOTE + SELECT | Kunci / buka kunci kawalan |
+| NOTE + R_TRIGGER | Next track |
+| NOTE + L_TRIGGER | Previous track |
+| NOTE + UP / DOWN | Volume up / down |
+| NOTE + SQUARE | Change mode: NORMAL, LOOP, SHUFFLE |
+| NOTE + TRIANGLE | Show the song title again |
+| NOTE + SELECT | Lock / unlock controls |
 
-Semua boleh diubah dalam `mp3play.ini`.
+Everything can be changed in `mp3play.ini`. `SHUFFLE` is the displayed name; the old `RANDOM` value is still accepted in the config file.
 
-## Cara build (tanpa pasang apa-apa di PC)
-1. Buat akaun di github.com dan klik **New repository** (private pun boleh).
-2. Upload **semua** isi folder ini ke repository tersebut. Pastikan folder `.github` ikut sekali.
-3. Buka tab **Actions**. Build akan jalan sendiri (sekitar 1 minit).
-4. Bila siap, klik run tersebut dan download **Artifacts > mp3play_stable**.
-5. Kalau build gagal, buka `build.log` atau salin mesej error dan hantar kepada saya.
+## How to build (nothing to install on your PC)
+1. Create an account on github.com and click **New repository** (private is fine).
+2. Upload **everything** in this folder to that repository. Make sure the `.github` folder is included.
+3. Open the **Actions** tab. The build starts by itself (about 1 minute).
+4. When it finishes, open the run and download **Artifacts > mp3play_stable**.
+5. If the build fails, open `build.log` or copy the error message and send it to me.
 
-## Cara pasang
-1. Salin `mp3play_stable.prx` dan `mp3play.ini` ke `ms0:/seplugins/`.
-2. Letak lagu dalam `ms0:/MUSIC` (subfolder dibenarkan).
-3. Edit `ms0:/seplugins/game.txt` (dan `vsh.txt` jika mahu):
+## How to install
+1. Copy `mp3play_stable.prx` and `mp3play.ini` to `ms0:/seplugins/`.
+2. Put your music in `ms0:/MUSIC` (subfolders are allowed).
+3. Edit `ms0:/seplugins/game.txt` (and `vsh.txt` if you want VSH playback):
    ```
    ms0:/seplugins/mp3play_stable.prx 1
    ```
-4. Mulakan semula PSP / jalankan game.
+4. Restart the PSP or launch the game.
 
-**Cadangan test:** pasang dalam `game.txt` sahaja dahulu, dan buang baris plugin lama dari `game.txt` dan `vsh.txt`. Jangan jalankan dua plugin muzik serentak.
+**Testing advice:** start with `game.txt` only, and remove any old music plugin lines from `game.txt` and `vsh.txt`. Never run two music plugins at the same time.
 
-## Kalau ada masalah
-- Set `LOG=1` dalam `mp3play.ini`, ulang masalah tersebut, dan hantar `ms0:/seplugins/mp3play_log.txt`.
-- Bagi tahu game apa, dan masa bila ia crash (loading, tekan butang, tukar lagu, sleep).
-- Kalau game rasa perlahan, cuba `PRIORITY=0x30` atau bitrate lagu lebih rendah (128 kbps).
+## If something goes wrong
+- Set `LOG=1` in `mp3play.ini`, reproduce the problem, then send `ms0:/seplugins/mp3play_log.txt`.
+- Tell me which game it was and when it crashed (loading, pressing a button, changing track, sleep).
+- If a game feels slow, try `PRIORITY=0x30` or lower-bitrate files (128 kbps).
 
-## Had yang diketahui
-- Hanya MP3. Tag ID3v2 dilangkau, nama lagu dipaparkan daripada nama fail.
-- Kombinasi butang masih juga dibaca oleh game (plugin tak tapis input). Pilih kombinasi dengan NOTE untuk elak masalah.
-- Overlay dilukis atas framebuffer yang sedang dipaparkan, jadi pada sesetengah game ia mungkin berkelip sedikit.
-- Kod ini **belum diuji pada PSP sebenar**. Versi pertama mungkin perlu 1-2 pusingan pembetulan.
+## Known limitations
+- MP3 only. ID3v2 tags are skipped; the title shown is the file name.
+- Button combinations are still seen by the game (the plugin does not filter input). Pick combinations that include NOTE to avoid conflicts.
+- The overlay is drawn into the framebuffer that is currently displayed and checked about every 1 ms. If a game is so busy that the plugin thread gets no CPU, the text can disappear for a few milliseconds before it is painted again. A 100% fix would require hooking `sceDisplaySetFrameBuf`.
+- The code has been tested on real hardware (audio OK). On some games the overlay may still need tuning.
 
-Lesen minimp3: CC0 (public domain), dimuat turun semasa build.
+minimp3 license: CC0 (public domain), downloaded during the build.

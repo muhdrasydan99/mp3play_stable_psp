@@ -8,7 +8,7 @@
  *  - Software MP3 decoder (minimp3, CC0) -> no dependency on avcodec/audiocodec/EDRAM
  *  - Audio through the single SRC channel; released on pause/suspend and retried if busy
  *  - Track list kept as a compact string pool (up to MAX_TRACKS), scanned lazily
- *  - Overlay is optional, drawn only into a validated VRAM framebuffer
+ *  - Overlay is optional, drawn only into a validated framebuffer
  */
 #include <pspkernel.h>
 #include <pspctrl.h>
@@ -27,6 +27,139 @@
 #define MINIMP3_NO_STDIO
 #include "minimp3.h"
 
+/* ---- minimal libc replacements (kernel mode has no full libc) ---- */
+#undef toupper
+#define strcasecmp my_strcasecmp
+#define atoi my_atoi
+#define toupper my_toupper
+#define vsnprintf my_vsnprintf
+#define qsort my_qsort
+
+static int my_strcasecmp(const char *a, const char *b)
+{
+    for (;;) {
+        unsigned char ca = (unsigned char)*a++;
+        unsigned char cb = (unsigned char)*b++;
+        if (ca >= 'a' && ca <= 'z') ca -= 32;
+        if (cb >= 'a' && cb <= 'z') cb -= 32;
+        if (ca != cb) return (int)ca - (int)cb;
+        if (ca == 0) return 0;
+    }
+}
+
+static int my_atoi(const char *s)
+{
+    int v = 0, neg = 0;
+    while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') s++;
+    if (*s == '-') { neg = 1; s++; }
+    else if (*s == '+') s++;
+    while (*s >= '0' && *s <= '9') { v = v * 10 + (*s - '0'); s++; }
+    return neg ? -v : v;
+}
+
+static int my_toupper(int c)
+{
+    if (c >= 'a' && c <= 'z') return c - 32;
+    return c;
+}
+
+static int my_vsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
+{
+    size_t pos = 0;
+    if (size == 0) return 0;
+    while (*fmt && pos + 1 < size) {
+        if (*fmt != '%') {
+            buf[pos++] = *fmt++;
+            continue;
+        }
+        fmt++;
+        int pad = 0, zero = 0;
+        if (*fmt == '0') { zero = 1; fmt++; }
+        while (*fmt >= '0' && *fmt <= '9') { pad = pad * 10 + (*fmt - '0'); fmt++; }
+        if (*fmt == 's') {
+            const char *str = va_arg(ap, const char *);
+            if (!str) str = "(null)";
+            while (*str && pos + 1 < size) buf[pos++] = *str++;
+        } else if (*fmt == 'd' || *fmt == 'i') {
+            int v = va_arg(ap, int);
+            char tmp[16];
+            int ti = 0, neg = 0;
+            unsigned u;
+            if (v < 0) { neg = 1; u = (unsigned)(-v); } else u = (unsigned)v;
+            if (u == 0) tmp[ti++] = '0';
+            while (u) { tmp[ti++] = '0' + (u % 10); u /= 10; }
+            int len = ti + neg;
+            int p = pad > len ? pad - len : 0;
+            while (p-- > 0 && pos + 1 < size) buf[pos++] = zero ? '0' : ' ';
+            if (neg && pos + 1 < size) buf[pos++] = '-';
+            while (ti > 0 && pos + 1 < size) buf[pos++] = tmp[--ti];
+        } else if (*fmt == 'u') {
+            unsigned u = va_arg(ap, unsigned);
+            char tmp[16];
+            int ti = 0;
+            if (u == 0) tmp[ti++] = '0';
+            while (u) { tmp[ti++] = '0' + (u % 10); u /= 10; }
+            int len = ti;
+            int p = pad > len ? pad - len : 0;
+            while (p-- > 0 && pos + 1 < size) buf[pos++] = zero ? '0' : ' ';
+            while (ti > 0 && pos + 1 < size) buf[pos++] = tmp[--ti];
+        } else if (*fmt == 'x' || *fmt == 'X') {
+            unsigned u = va_arg(ap, unsigned);
+            const char *hex = (*fmt == 'X') ? "0123456789ABCDEF" : "0123456789abcdef";
+            char tmp[16];
+            int ti = 0;
+            if (u == 0) tmp[ti++] = '0';
+            while (u) { tmp[ti++] = hex[u & 15]; u >>= 4; }
+            int len = ti;
+            int p = pad > len ? pad - len : 0;
+            while (p-- > 0 && pos + 1 < size) buf[pos++] = zero ? '0' : ' ';
+            while (ti > 0 && pos + 1 < size) buf[pos++] = tmp[--ti];
+        } else if (*fmt == '%') {
+            if (pos + 1 < size) buf[pos++] = '%';
+        } else {
+            if (pos + 1 < size) buf[pos++] = '%';
+            if (*fmt && pos + 1 < size) buf[pos++] = *fmt;
+        }
+        fmt++;
+    }
+    buf[pos] = '\0';
+    return (int)pos;
+}
+
+static void my_qsort_swap(char *a, char *b, size_t size, char *tmp)
+{
+    memcpy(tmp, a, size);
+    memcpy(a, b, size);
+    memcpy(b, tmp, size);
+}
+
+static void my_qsort_rec(char *b, size_t lo, size_t hi, size_t size,
+                         int (*cmp)(const void*, const void*), char *tmp)
+{
+    size_t i, j, mid, pivot;
+    if (lo >= hi) return;
+    mid = lo + (hi - lo) / 2;
+    my_qsort_swap(b + mid * size, b + hi * size, size, tmp);
+    i = lo;
+    for (j = lo; j < hi; j++) {
+        if (cmp(b + j * size, b + hi * size) <= 0) {
+            my_qsort_swap(b + i * size, b + j * size, size, tmp);
+            i++;
+        }
+    }
+    my_qsort_swap(b + i * size, b + hi * size, size, tmp);
+    pivot = i;
+    if (pivot > lo) my_qsort_rec(b, lo, pivot - 1, size, cmp, tmp);
+    my_qsort_rec(b, pivot + 1, hi, size, cmp, tmp);
+}
+
+static void my_qsort(void *base, size_t nmemb, size_t size, int (*cmp)(const void*, const void*))
+{
+    char tmp[256];
+    if (nmemb < 2 || size == 0 || size > sizeof(tmp)) return;
+    my_qsort_rec((char *)base, 0, nmemb - 1, size, cmp, tmp);
+}
+
 PSP_MODULE_INFO("Mp3PlayerStable", PSP_MODULE_KERNEL, 1, 0);
 PSP_NO_CREATE_MAIN_THREAD();
 
@@ -38,11 +171,27 @@ PSP_NO_CREATE_MAIN_THREAD();
 #define PATH_LEN     256
 #define REL_MAX      120             /* longest relative path we accept         */
 #define MAX_DEPTH    6
-#define IN_BUF       16384
-#define REFILL_AT    8192
-#define OUT_SAMPLES  1152            /* multiple of 64, as SRC channel needs    */
+#define IN_BUF       32768
+#define REFILL_AT    16384
+/* SRC channel accepts 17..4111 samples, aligned to 64.  4096 gives ~93 ms at
+ * 44.1 kHz, which is enough headroom to absorb a Memory Stick read without
+ * underrunning the hardware buffer. */
+#define OUT_SAMPLES  4096            /* multiple of 64, as SRC channel needs    */
 
-enum { MODE_NORMAL = 0, MODE_LOOP, MODE_RANDOM };
+/* -------- small on-screen caption -------- */
+#define CAPT_CHARS   32              /* characters drawn in one line            */
+#define CAPT_X       4               /* text origin                             */
+#define CAPT_Y       2
+#define CAPT_CW      6               /* cell width (5 px glyph + 1 px gap)      */
+#define CAPT_FBS     2               /* framebuffers kept painted               */
+#define CAPT_MAXAGE  4000            /* repaint a buffer at least this often    */
+#define CAPT_SEEN    100000          /* forget a buffer not shown for this long */
+#define CAPT_POLL_US 1000            /* caption verification interval (us)      */
+#define CAPT_PROBES  3               /* pixels remembered for the check         */
+#define FB_HEIGHT    272             /* PSP screen height                       */
+#define STAT_MS      1500            /* how long a status message stays up (ms) */
+
+enum { MODE_NORMAL = 0, MODE_LOOP, MODE_SHUFFLE };
 enum { ST_STOP = 0, ST_PLAY, ST_PAUSE };
 enum { EV_PP = 1, EV_NEXT = 2, EV_PREV = 4 };
 
@@ -82,7 +231,7 @@ static void cfg_defaults(void)
     cfg.volume = 60;
     cfg.mode = MODE_NORMAL;
     cfg.autostart = 0;
-    cfg.prio = 0x28;
+    cfg.prio = 0x18;
     cfg.overlay_sec = 3;
     cfg.log = 0;
 }
@@ -156,7 +305,9 @@ static void parse_line(char *line)
     }
     else if (!strcasecmp(k, "MODE")) {
         if (!strcasecmp(v, "LOOP")) cfg.mode = MODE_LOOP;
-        else if (!strcasecmp(v, "RANDOM")) cfg.mode = MODE_RANDOM;
+        /* SHUFFLE is the name shown on screen; RANDOM stays accepted so old
+           ini files keep working after the rename. */
+        else if (!strcasecmp(v, "SHUFFLE") || !strcasecmp(v, "RANDOM")) cfg.mode = MODE_SHUFFLE;
         else cfg.mode = MODE_NORMAL;
     }
     else if (!strcasecmp(k, "AUTOSTART"))       cfg.autostart = atoi(v) ? 1 : 0;
@@ -198,6 +349,16 @@ static void load_cfg(void)
 static volatile int g_cfg_ready, g_exit, g_suspend, g_idle, g_locked;
 static volatile int g_state = ST_STOP, g_mode = MODE_NORMAL, g_vol = 60;
 static volatile u32 g_show_until;
+static u32  g_capt_fb[2];               /* framebuffers kept painted           */
+static u32  g_capt_t[2];                /* time each of them was painted       */
+static u32  g_capt_id[2];               /* text generation painted per buffer  */
+static u32  g_capt_seen[2];             /* last time each was the visible one  */
+static u8   g_px[2][3], g_py[2][3];     /* white pixels kept for the check     */
+static int  g_pn[2];
+static char g_stat[CAPT_CHARS + 1];     /* temporary status text (VOL/MODE...) */
+static volatile u32 g_stat_until;       /* status shown until this time        */
+static volatile u32 g_text_id;          /* bumped when the caption text changes*/
+static char g_drawn[2][CAPT_CHARS + 1]; /* text currently on each framebuffer  */
 static SceUID g_ev = -1, g_music = -1, g_ctrl = -1, g_cbthr = -1;
 
 static char g_pool[POOL_SIZE];
@@ -232,6 +393,28 @@ static void show_overlay(void)
         g_show_until = sceKernelGetSystemTimeLow() + (u32)cfg.overlay_sec * 1000000u;
 }
 
+/* Temporary one-line status (volume, mode, play/pause, lock).  It replaces
+   the title for STAT_MS, then the title comes back on its own.  Static buffer,
+   no allocation: a status must never cost RAM or make the plugin lag. */
+static void set_status(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_stat, sizeof(g_stat), fmt, ap);
+    va_end(ap);
+    g_stat_until = sceKernelGetSystemTimeLow() + (u32)STAT_MS * 1000u;
+    g_text_id++;
+    show_overlay();
+}
+
+/* Drop any status text and go back to the song title immediately. */
+static void show_title(void)
+{
+    g_stat_until = 0;
+    g_text_id++;
+    show_overlay();
+}
+
 /* ------------------------------------------------------------ track list */
 static int has_mp3_ext(const char *n)
 {
@@ -251,7 +434,7 @@ static void add_track(const char *rel)
 static void scan_dir(const char *rel, int depth)
 {
     char path[PATH_LEN];
-    char child[REL_MAX + 8];
+    char child[PATH_LEN];
     SceIoDirent *e = &g_de[depth];
     SceUID d;
 
@@ -337,10 +520,10 @@ static void advance(int dir)
     g_pos += dir;
     if (g_pos >= g_count) {
         g_pos = 0;
-        if (g_mode == MODE_RANDOM) shuffle_perm();
+        if (g_mode == MODE_SHUFFLE) shuffle_perm();
     }
     if (g_pos < 0) g_pos = g_count - 1;
-    g_cur = (g_mode == MODE_RANDOM) ? g_perm[g_pos] : g_pos;
+    g_cur = (g_mode == MODE_SHUFFLE) ? g_perm[g_pos] : g_pos;
 }
 
 /* ------------------------------------------------------------ player */
@@ -348,13 +531,17 @@ static struct {
     SceUID fd;
     int open, have, pos, eof;
     mp3dec_t dec;
-    unsigned char buf[IN_BUF];
+    unsigned char buf[IN_BUF] __attribute__((aligned(64)));
     mp3d_sample_t pcm[MINIMP3_MAX_SAMPLES_PER_FRAME];
     int pend, pend_ch, pend_hz;
 } P;
 
-static short g_acc[OUT_SAMPLES * 2] __attribute__((aligned(64)));
-static int g_accn, g_audio_on, g_audio_hz;
+/* The SRC hardware reads the submitted buffer asynchronously, so we must
+   ping-pong between two buffers: while one is playing, the decoder fills the
+   other.  Writing into a single shared buffer (the old code) corrupts the
+   samples that are currently being played and sounds like constant crackle. */
+static short g_acc[2][OUT_SAMPLES * 2] __attribute__((aligned(64)));
+static int g_accn, g_accbuf, g_audio_on, g_audio_hz;
 
 static void set_title(const char *rel)
 {
@@ -365,15 +552,24 @@ static void set_title(const char *rel)
     g_title[sizeof(g_title) - 1] = 0;
     l = strlen(g_title);
     if (l > 4 && !strcasecmp(g_title + l - 4, ".mp3")) g_title[l - 4] = 0;
+    g_text_id++;                        /* new title: repaint right away */
 }
 
 static void audio_release(void)
 {
     if (g_audio_on) {
-        sceAudioSRCChRelease();
+        int tries;
+        /* Release can fail while a buffer is still armed; wait for it to
+           finish so the channel is actually free for the next reserve. */
+        for (tries = 0; tries < 50; tries++) {
+            if (sceAudioSRCChRelease() >= 0) break;
+            sceKernelDelayThread(10000);
+        }
+        if (tries >= 50) logmsg("audio release failed");
         g_audio_on = 0;
     }
     g_accn = 0;
+    g_accbuf = 0;
 }
 
 static int hz_ok(int hz)
@@ -386,35 +582,57 @@ static int hz_ok(int hz)
 
 static int audio_ensure(int hz)
 {
+    int tries;
     if (g_audio_on && g_audio_hz == hz) return 1;
     audio_release();
-    if (sceAudioSRCChReserve(OUT_SAMPLES, hz, 2) < 0) return 0;   /* busy: caller retries */
-    g_audio_on = 1;
-    g_audio_hz = hz;
-    return 1;
+    for (tries = 0; tries < 20; tries++) {
+        if (sceAudioSRCChReserve(OUT_SAMPLES, hz, 2) >= 0) {
+            g_audio_on = 1;
+            g_audio_hz = hz;
+            return 1;
+        }
+        sceKernelDelayThread(10000);
+    }
+    logmsg("audio reserve failed");
+    return 0;   /* busy: caller retries */
 }
 
 static void flush_acc(void)
 {
     int v = (g_vol * 0x8000) / 100;
-    if (sceAudioSRCOutputBlocking(v, g_acc) < 0) {
-        g_audio_on = 0;                 /* channel lost; re-reserve next time */
+    short *buf = g_acc[g_accbuf];
+    if (g_accn == 0) return;
+    sceKernelDcacheWritebackRange(buf, sizeof(g_acc[g_accbuf]));
+    if (sceAudioSRCOutputBlocking(v, buf) < 0) {
+        logmsg("audio output failed");
+        sceAudioSRCChRelease();         /* make sure the channel is free */
+        g_audio_on = 0;
+        g_accbuf = 0;
+        g_accn = 0;
         sceKernelDelayThread(100000);
+        return;
     }
+    g_accbuf ^= 1;                      /* fill the buffer not in use next */
     g_accn = 0;
 }
 
 static int push_pcm(void)
 {
     int i, ch = P.pend_ch, n = P.pend;
+    short *buf;
     if (!audio_ensure(P.pend_hz)) return 0;
+    buf = g_acc[g_accbuf];
     for (i = 0; i < n; i++) {
         short l = P.pcm[i * ch];
         short r = (ch > 1) ? P.pcm[i * ch + 1] : l;
-        g_acc[g_accn * 2]     = l;
-        g_acc[g_accn * 2 + 1] = r;
+        buf[g_accn * 2]     = l;
+        buf[g_accn * 2 + 1] = r;
         if (++g_accn == OUT_SAMPLES) flush_acc();
+        buf = g_acc[g_accbuf];
     }
+    /* Keep the leftover samples for the next decoded frame.  The SRC call
+       always plays OUT_SAMPLES frames, so flushing a partial buffer would
+       output stale samples after the real audio and sound like crackle. */
     P.pend = 0;
     g_fails = 0;
     return 1;
@@ -423,7 +641,7 @@ static int push_pcm(void)
 static void finish_track(void)
 {
     if (g_accn > 0 && g_audio_on) {
-        memset(&g_acc[g_accn * 2], 0, (OUT_SAMPLES - g_accn) * 4);
+        memset(&g_acc[g_accbuf][g_accn * 2], 0, (OUT_SAMPLES - g_accn) * 4);
         flush_acc();
     }
     g_accn = 0;
@@ -469,9 +687,17 @@ static void refill(void)
         P.have -= P.pos;
         P.pos = 0;
     }
+    /* make the memmove result visible to DMA before reading new data */
+    sceKernelDcacheWritebackRange(P.buf, IN_BUF);
     r = sceIoRead(P.fd, P.buf + P.have, IN_BUF - P.have);
     if (r <= 0) P.eof = 1;
-    else P.have += r;
+    else {
+        /* sceIoRead may fill the buffer through DMA, so make sure the CPU
+           sees the bytes it just read.  Writeback+invalidate is also safe
+           if the kernel copied through the cache instead. */
+        sceKernelDcacheWritebackInvalidateRange(P.buf, IN_BUF);
+        P.have += r;
+    }
 }
 
 /* 0 = keep going, 1 = track finished, -1 = unusable track */
@@ -510,6 +736,8 @@ static int music_thread(SceSize args, void *argp)
     int last_mode = MODE_NORMAL, scanned = 0;
     (void)args; (void)argp;
 
+    logmsg("music thread running");
+
     while (!g_cfg_ready && !g_exit) sceKernelDelayThread(100000);
 
     while (!g_exit) {
@@ -528,9 +756,15 @@ static int music_thread(SceSize args, void *argp)
                                    PSP_EVENT_WAITOR | PSP_EVENT_WAITCLEAR, &res) < 0)
             res = 0;
 
+        /* Do not log on every loop turn: opening the Memory Stick log file
+           hundreds of times per second starves the audio output thread and
+           is a major source of crackling.  Only log real events. */
+        if (res)
+            logmsg("event=0x%02X st=%d", (unsigned)res, g_state);
+
         if (res & EV_PP) {
             if (g_state == ST_PLAY) { g_state = ST_PAUSE; audio_release(); }
-            else g_state = ST_PLAY;
+            else { g_state = ST_PLAY; logmsg("state=PLAY from pause"); }
         }
         if (g_state == ST_PLAY && !scanned) {
             scan_all();
@@ -547,8 +781,8 @@ static int music_thread(SceSize args, void *argp)
 
         m = g_mode;
         if (scanned && m != last_mode) {
-            if (m == MODE_RANDOM) enter_random();
-            else if (last_mode == MODE_RANDOM) g_pos = g_cur;
+            if (m == MODE_SHUFFLE) enter_random();
+            else if (last_mode == MODE_SHUFFLE) g_pos = g_cur;
             last_mode = m;
         }
 
@@ -657,58 +891,201 @@ static inline void put_px(u8 *base, int bw, int fmt, int x, int y, u32 c)
     else          ((u16 *)base)[y * bw + x] = (u16)c;
 }
 
-static void draw_char(u8 *base, int bw, int fmt, int x0, int y0, char c, u32 fg, u32 bg)
+/* One line of white text with a hard black shadow (right, down and diagonal).
+   Only the glyph pixels are touched, so nothing on screen looks like a box
+   appearing and disappearing over the game. */
+static void draw_char_small(u8 *base, int bw, int fmt, int x0, int y0, char c, u32 fg, u32 bg)
 {
     const u8 *g = glyph(c);
-    int r, cc, dx, dy;
-    for (r = 0; r < 8; r++)
-        for (cc = 0; cc < 6; cc++) {
-            int on = (r < 7 && cc < 5) ? ((g[r] >> (4 - cc)) & 1) : 0;
-            u32 col = on ? fg : bg;
-            for (dy = 0; dy < 2; dy++)
-                for (dx = 0; dx < 2; dx++)
-                    put_px(base, bw, fmt, x0 + cc * 2 + dx, y0 + r * 2 + dy, col);
-        }
+    int r, cc;
+    for (r = 0; r < 7; r++)
+        for (cc = 0; cc < 5; cc++)
+            if ((g[r] >> (4 - cc)) & 1) {
+                put_px(base, bw, fmt, x0 + cc + 1, y0 + r + 1, bg);
+                put_px(base, bw, fmt, x0 + cc + 1, y0 + r,     bg);
+                put_px(base, bw, fmt, x0 + cc,     y0 + r + 1, bg);
+            }
+    for (r = 0; r < 7; r++)
+        for (cc = 0; cc < 5; cc++)
+            if ((g[r] >> (4 - cc)) & 1)
+                put_px(base, bw, fmt, x0 + cc, y0 + r, fg);
 }
 
-static void draw_line(u8 *base, int bw, int fmt, int y, const char *s, u32 fg, u32 bg)
+/* ---------- minimal top-left caption ----------
+   Just one line of small white text with a black shadow, no background box.
+   The caption has to be watched all the time: the game or the XMB repaints the
+   framebuffer every frame and would erase it.  Writes go through the uncached
+   VRAM alias (cached stores are not guaranteed to reach the display controller
+   before the next scanout), and the caption is checked about once per
+   millisecond: when the game has drawn over it, or switched to its other
+   framebuffer, it is painted again immediately.  That is what stops the
+   blinking.
+
+   We only write when the framebuffer address is a plausible VRAM (or main RAM)
+   buffer; otherwise the screen is skipped and checked again on the next poll. */
+
+static int fb_is_writable(u32 ph, int bw, int bpp)
 {
-    int i, len = strlen(s);
-    for (i = 0; i < 40; i++)
-        draw_char(base, bw, fmt, i * 12, y, i < len ? s[i] : ' ', fg, bg);
+    u32 bytes;
+    if (bw < 480 || bw > 1024) return 0;
+    if (ph & 3) return 0;                          /* needs 32-bit alignment */
+    bytes = (u32)bw * FB_HEIGHT * (u32)bpp;
+
+    if (ph >= 0x04000000u && ph + bytes <= 0x04200000u)   /* VRAM 2 MB       */
+        return 1;
+    if (ph >= 0x08000000u && ph + bytes <= 0x0A000000u)   /* main RAM 32 MB  */
+        return 1;
+    if (ph >= 0x0A000000u && ph + bytes <= 0x0C000000u)   /* extra RAM 32 MB */
+        return 1;
+    return 0;
 }
 
-static void draw_overlay(void)
+static u32 read_px(u8 *base, int bw, int fmt, int x, int y)
+{
+    if (fmt == 3) return ((volatile u32 *)base)[y * bw + x];
+    return (u32)((volatile u16 *)base)[y * bw + x];
+}
+
+static int caption_intact(u8 *base, int bw, int fmt, u32 fg, int slot)
+{
+    int i;
+    if (g_pn[slot] <= 0) return 0;
+    for (i = 0; i < g_pn[slot]; i++)
+        if (read_px(base, bw, fmt, g_px[slot][i], g_py[slot][i]) != fg) return 0;
+    return 1;
+}
+
+/* Remove the white (foreground) pixels of a previously drawn line.  The shadow
+   pixels are already the background colour, so they need no work.  Keeps a
+   shorter status from leaving parts of the old title behind. */
+static void erase_small(u8 *base, int bw, int fmt, const char *s, u32 bg)
+{
+    int i, r, cc;
+    for (i = 0; i < CAPT_CHARS && s[i]; i++) {
+        const u8 *g = glyph(s[i]);
+        int x0 = CAPT_X + i * CAPT_CW;
+        for (r = 0; r < 7; r++)
+            for (cc = 0; cc < 5; cc++)
+                if ((g[r] >> (4 - cc)) & 1)
+                    put_px(base, bw, fmt, x0 + cc, CAPT_Y + r, bg);
+    }
+}
+
+static void draw_caption(u8 *base, int bw, int fmt, u32 fg, u32 bg,
+                         const char *src, int slot)
+{
+    int n, i, k, idx[CAPT_PROBES], same = 1;
+    char title[CAPT_CHARS + 1];
+
+    /* bounded snapshot, so a title change cannot be read half-written */
+    for (n = 0; n < CAPT_CHARS && src[n]; n++) {
+        title[n] = src[n];
+        if (title[n] != g_drawn[slot][n]) same = 0;
+    }
+    title[n] = 0;
+    if (g_drawn[slot][n]) same = 0;
+
+    /* Erase the old line only when the text really changed and the old line is
+       still there.  Repainting the same text over itself needs no erase, which
+       also avoids any chance of a half-erased line being scanned out. */
+    if (!same && g_drawn[slot][0] && caption_intact(base, bw, fmt, fg, slot))
+        erase_small(base, bw, fmt, g_drawn[slot], bg);
+    for (i = 0; i <= n; i++) g_drawn[slot][i] = title[i];
+    g_pn[slot] = 0;
+    if (n <= 0) return;
+
+    for (i = 0; i < n; i++)
+        draw_char_small(base, bw, fmt, CAPT_X + i * CAPT_CW, CAPT_Y, title[i], fg, bg);
+
+    /* Remember one white pixel of a few characters so we can tell whether the
+       text is still on screen, without keeping a copy of the framebuffer. */
+    idx[0] = 0; idx[1] = n / 2; idx[2] = n - 1;
+    for (k = 0; k < CAPT_PROBES; k++) {
+        const u8 *g;
+        int r, cc, done = 0;
+        if (idx[k] < 0 || idx[k] >= n) continue;
+        g = glyph(title[idx[k]]);
+        for (r = 0; r < 7 && !done; r++)
+            for (cc = 0; cc < 5 && !done; cc++)
+                if ((g[r] >> (4 - cc)) & 1) {
+                    g_px[slot][g_pn[slot]] = (u8)(CAPT_X + idx[k] * CAPT_CW + cc);
+                    g_py[slot][g_pn[slot]] = (u8)(CAPT_Y + r);
+                    g_pn[slot]++;
+                    done = 1;
+                }
+    }
+}
+
+static void overlay_service(void)
 {
     void *top = NULL;
-    int bw = 0, fmt = 0, bpp;
-    u32 ph, fg, bg;
+    int bw = 0, fmt = 0, bpp, i;
+    u32 ph, fg, bg, now, tid;
+    const char *src;
     u8 *base;
-    char l1[48], l2[48];
-    const char *st, *mn;
 
     if (sceDisplayGetFrameBuf(&top, &bw, &fmt, PSP_DISPLAY_SETBUF_IMMEDIATE) < 0 || !top) return;
-    if (bw < 480 || bw > 1024 || fmt < 0 || fmt > 3) return;
+    if (fmt < 0 || fmt > 3) return;
     bpp = (fmt == 3) ? 4 : 2;
     ph = (u32)top & 0x1FFFFFFF;
-    if (ph < 0x04000000 || ph + (u32)(bw * 32 * bpp) > 0x04200000) return;   /* VRAM only */
-    base = (u8 *)(0x40000000 | ph);                                          /* uncached  */
+    if (!fb_is_writable(ph, bw, bpp)) return;
 
     switch (fmt) {
-    case 3:  fg = 0xFFFFFFFF; bg = 0xFF000000; break;
-    case 1:  fg = 0xFFFF;     bg = 0x8000;     break;
-    case 2:  fg = 0xFFFF;     bg = 0xF000;     break;
-    default: fg = 0xFFFF;     bg = 0x0000;     break;
+    case 3:  fg = 0xFFFFFFFF; bg = 0xFF000000; break;   /* RGBA8888, opaque black */
+    case 1:  fg = 0xFFFF;     bg = 0x8000;     break;   /* RGBA5551, alpha bit set */
+    case 2:  fg = 0xFFFF;     bg = 0xF000;     break;   /* RGBA4444, opaque black */
+    default: fg = 0xFFFF;     bg = 0x0000;     break;   /* RGB565 */
     }
 
-    st = g_locked ? "LOCKED" : (g_state == ST_PLAY ? "PLAY" : (g_state == ST_PAUSE ? "PAUSE" : "STOP"));
-    mn = (g_mode == MODE_LOOP) ? "LOOP" : (g_mode == MODE_RANDOM ? "RANDOM" : "NORMAL");
-    snprintf(l1, sizeof(l1), "%s %d/%d %s VOL %d", st, g_count ? g_cur + 1 : 0, g_count, mn, g_vol);
-    strncpy(l2, g_title, sizeof(l2) - 1);
-    l2[sizeof(l2) - 1] = 0;
+    now = sceKernelGetSystemTimeLow();
 
-    draw_line(base, bw, fmt, 0,  l1, fg, bg);
-    draw_line(base, bw, fmt, 16, l2, fg, bg);
+    /* Status expired?  Fall back to the title and force one repaint. */
+    if (g_stat_until && (int)(now - g_stat_until) >= 0) {
+        g_stat_until = 0;
+        g_text_id++;
+    }
+    src = g_stat_until ? g_stat : g_title;
+    tid = g_text_id;
+
+    if (g_capt_fb[0] != ph) {
+        /* The visible buffer changed.  Keep the previous one around as well:
+           a game that alternates between two buffers then always finds the
+           caption already drawn, so the flip itself does not blink. */
+        g_capt_fb[1]   = g_capt_fb[0];
+        g_capt_t[1]    = g_capt_t[0];
+        g_capt_seen[1] = g_capt_seen[0];
+        g_capt_id[1]   = g_capt_id[0];
+        g_pn[1]        = g_pn[0];
+        memcpy(g_px[1], g_px[0], sizeof(g_px[0]));
+        memcpy(g_py[1], g_py[0], sizeof(g_py[0]));
+        memcpy(g_drawn[1], g_drawn[0], sizeof(g_drawn[0]));
+
+        g_capt_fb[0]   = ph;
+        g_capt_t[0]    = 0;                 /* force a repaint */
+        g_capt_id[0]   = 0;                 /* unknown content  */
+        g_pn[0]        = 0;
+        g_drawn[0][0]  = 0;
+    }
+    g_capt_seen[0] = now;
+
+    for (i = 0; i < CAPT_FBS; i++) {
+        if (!g_capt_fb[i]) continue;
+        if (i == 1) {
+            /* Only touch the second buffer while it is really in use, so we
+               never scribble over memory the game has since recycled. */
+            if (g_capt_fb[1] == g_capt_fb[0]) continue;
+            if ((u32)(now - g_capt_seen[1]) > CAPT_SEEN) continue;
+            if (!fb_is_writable(g_capt_fb[1], bw, bpp)) continue;
+        }
+        base = (u8 *)(0x40000000u | g_capt_fb[i]);  /* uncached alias */
+        if (g_capt_id[i] == tid &&
+            g_capt_t[i] && (u32)(now - g_capt_t[i]) < CAPT_MAXAGE &&
+            caption_intact(base, bw, fmt, fg, i))
+            continue;                               /* still on screen */
+        draw_caption(base, bw, fmt, fg, bg, src, i);
+        g_capt_id[i] = tid;
+        g_capt_t[i] = sceKernelGetSystemTimeLow();
+    }
 }
 
 /* ------------------------------------------------------------ controls */
@@ -738,7 +1115,7 @@ static int ms_ready(void)
 static int ctrl_thread(SceSize args, void *argp)
 {
     SceCtrlData pad;
-    u32 prev = 0, autostart_at = 0;
+    u32 prev = 0, autostart_at = 0, last_pad = 0;
     int h_up = 0, h_dn = 0, h_dummy = 0, i, active = 0;
     (void)args; (void)argp;
 
@@ -753,12 +1130,13 @@ static int ctrl_thread(SceSize args, void *argp)
         logmsg("Mp3PlayerStable started, dir=%s", cfg.dir);
     }
     g_cfg_ready = 1;
+    logmsg("cfg ready, dir=%s log=%d", cfg.dir, cfg.log);
     if (cfg.autostart) autostart_at = sceKernelGetSystemTimeLow() + 3000000u;
 
     while (!g_exit) {
         u32 now, b;
 
-        if (active) sceDisplayWaitVblankStart();
+        if (active) sceKernelDelayThread(CAPT_POLL_US);
         else        sceKernelDelayThread(20000);
 
         if (g_suspend) { sceKernelDelayThread(50000); continue; }
@@ -769,26 +1147,48 @@ static int ctrl_thread(SceSize args, void *argp)
             sceKernelSetEventFlag(g_ev, EV_PP);
         }
 
-        memset(&pad, 0, sizeof(pad));
-        if (sceCtrlPeekBufferPositive(&pad, 1) > 0) {
-            b = pad.Buttons;
-            if (g_locked) {
-                if (fire(b, prev, cfg.b_hold, &h_dummy, 0)) { g_locked = 0; show_overlay(); }
-            } else {
-                if (fire(b, prev, cfg.b_play, &h_dummy, 0))  { sceKernelSetEventFlag(g_ev, EV_PP);   show_overlay(); }
-                if (fire(b, prev, cfg.b_next, &h_dummy, 0))  { sceKernelSetEventFlag(g_ev, EV_NEXT); show_overlay(); }
-                if (fire(b, prev, cfg.b_prev, &h_dummy, 0))  { sceKernelSetEventFlag(g_ev, EV_PREV); show_overlay(); }
-                if (fire(b, prev, cfg.b_vup, &h_up, 1))      { if (g_vol < 100) g_vol += 5; if (g_vol > 100) g_vol = 100; show_overlay(); }
-                if (fire(b, prev, cfg.b_vdown, &h_dn, 1))    { if (g_vol > 0) g_vol -= 5; if (g_vol < 0) g_vol = 0; show_overlay(); }
-                if (fire(b, prev, cfg.b_mode, &h_dummy, 0))  { g_mode = (g_mode + 1) % 3; show_overlay(); }
-                if (fire(b, prev, cfg.b_show, &h_dummy, 0))  { show_overlay(); }
-                if (fire(b, prev, cfg.b_hold, &h_dummy, 0))  { g_locked = 1; show_overlay(); }
+        /* Read the pad at the usual ~60 Hz even while the overlay polls faster,
+           so key repeat timing does not change. */
+        if ((int)(now - last_pad) >= 16000) {
+            last_pad = now;
+            memset(&pad, 0, sizeof(pad));
+            if (sceCtrlPeekBufferPositive(&pad, 1) > 0) {
+                b = pad.Buttons;
+                if (g_locked) {
+                    if (fire(b, prev, cfg.b_hold, &h_dummy, 0)) { g_locked = 0; set_status("UNLOCKED"); }
+                } else {
+                    /* Each action shows a short status line, so the result of a
+                       key press is visible without looking away from the game. */
+                    if (fire(b, prev, cfg.b_play, &h_dummy, 0)) {
+                        sceKernelSetEventFlag(g_ev, EV_PP);
+                        set_status((g_state == ST_PLAY) ? "PAUSE" : "PLAY");
+                    }
+                    if (fire(b, prev, cfg.b_next, &h_dummy, 0))  { sceKernelSetEventFlag(g_ev, EV_NEXT); show_title(); }
+                    if (fire(b, prev, cfg.b_prev, &h_dummy, 0))  { sceKernelSetEventFlag(g_ev, EV_PREV); show_title(); }
+                    if (fire(b, prev, cfg.b_vup, &h_up, 1)) {
+                        if (g_vol < 100) g_vol += 5;
+                        if (g_vol > 100) g_vol = 100;
+                        set_status("VOL %d", g_vol);
+                    }
+                    if (fire(b, prev, cfg.b_vdown, &h_dn, 1)) {
+                        if (g_vol > 0) g_vol -= 5;
+                        if (g_vol < 0) g_vol = 0;
+                        set_status("VOL %d", g_vol);
+                    }
+                    if (fire(b, prev, cfg.b_mode, &h_dummy, 0)) {
+                        static const char *const mn[3] = { "MODE NORMAL", "MODE LOOP", "MODE SHUFFLE" };
+                        g_mode = (g_mode + 1) % 3;
+                        set_status("%s", mn[g_mode]);
+                    }
+                    if (fire(b, prev, cfg.b_show, &h_dummy, 0))  { show_title(); }
+                    if (fire(b, prev, cfg.b_hold, &h_dummy, 0))  { g_locked = 1; set_status("LOCKED"); }
+                }
+                prev = b;
             }
-            prev = b;
         }
 
         active = ((int)(g_show_until - now) > 0);
-        if (active) draw_overlay();
+        if (active) overlay_service();
     }
     return 0;
 }
@@ -822,8 +1222,8 @@ int module_start(SceSize args, void *argp)
 {
     (void)args; (void)argp;
     g_ev    = sceKernelCreateEventFlag("m3ev", 0, 0, NULL);
-    g_music = sceKernelCreateThread("m3music", music_thread, 0x28, 0xC000, 0, NULL);
-    g_ctrl  = sceKernelCreateThread("m3ctrl",  ctrl_thread,  0x2C, 0x4000, 0, NULL);
+    g_music = sceKernelCreateThread("m3music", music_thread, 0x18, 0x10000, 0, NULL);
+    g_ctrl  = sceKernelCreateThread("m3ctrl",  ctrl_thread,  0x1E, 0x4000, 0, NULL);
     g_cbthr = sceKernelCreateThread("m3cb",    cb_thread,    0x11, 0x1000, 0, NULL);
     if (g_music >= 0) sceKernelStartThread(g_music, 0, NULL);
     if (g_ctrl  >= 0) sceKernelStartThread(g_ctrl,  0, NULL);

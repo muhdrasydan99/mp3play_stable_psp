@@ -1,20 +1,30 @@
 TARGET = mp3play_stable
 OBJS = main.o
 
-BUILD_PRX = 1
-PSP_FW_VERSION = 660
+PSPDEV ?= /pspdev
+PSPSDK := $(shell psp-config --pspsdk-path)
 
-USE_KERNEL_LIBC = 1
-USE_KERNEL_LIBS = 1
+INCDIR = . $(PSPDEV)/psp/include $(PSPSDK)/include
+LIBDIR = . $(PSPDEV)/psp/lib $(PSPSDK)/lib
 
-INCDIR =
-CFLAGS = -O2 -G0 -Wall -fno-pic -fno-builtin-printf
-CXXFLAGS = $(CFLAGS)
-ASFLAGS = $(CFLAGS)
+CC = psp-gcc
+CFLAGS = -O2 -G0 -Wall -fno-pic -fno-builtin-printf -pipe -D_PSP_FW_VERSION=660 $(addprefix -I,$(INCDIR))
+LDFLAGS = -q $(addprefix -L,$(LIBDIR)) -T$(PSPSDK)/lib/linkfile.prx -zmax-page-size=128
+LIBS = -lpspaudio -lpsppower -lpspdebug -lpspdisplay_driver -lpspctrl_driver -lpspmodinfo -lpspsdk -lpspkernel
 
-LIBDIR =
-LDFLAGS = -nostartfiles
-LIBS = -lpspaudio -lpsppower
+all: $(TARGET).prx
 
-PSPSDK = $(shell psp-config --pspsdk-path)
-include $(PSPSDK)/lib/build_prx.mak
+main.o: main.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(TARGET).elf: $(OBJS)
+	psp-ld $(LDFLAGS) $(OBJS) $(LIBS) -o $@
+	psp-fixup-imports $@
+
+%.prx: %.elf
+	psp-prxgen $< $@
+
+clean:
+	rm -f $(TARGET).prx $(TARGET).elf $(OBJS)
+
+.PHONY: all clean
