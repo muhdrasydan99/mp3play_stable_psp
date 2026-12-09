@@ -10,6 +10,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # main.o, mp3play_stable.elf and mp3play_stable.prx are tracked in the
+      # repository. Their timestamps all come from checkout time, so make(1)
+      # considers the old object file up to date and the stale .prx gets
+      # packaged without ever compiling the new main.c. Always start clean.
+      - name: Clean old build outputs
+        run: make clean
+
       - name: Download minimp3 (CC0 MP3 decoder)
         run: curl -fsSL -o minimp3.h https://raw.githubusercontent.com/lieff/minimp3/master/minimp3.h
 
@@ -28,6 +35,23 @@ jobs:
         run: |
           grep -iE "error|undefined|cannot find|no such|fatal|\*\*\*|not found" build.log | head -14 | sed 's/%/%25/g' | cut -c1-230 | while IFS= read -r l; do echo "::error::$l"; done || true
 
+      # Proof that the artifact really contains the new source: the compile
+      # line and the build date/time printed by the plugin's startup log.
+      - name: Verify fresh build
+        id: verify
+        shell: bash
+        run: |
+          set +e
+          rc=0
+          grep -q "main.c" build.log || { echo "::error::main.c was not compiled"; rc=1; }
+          test -f mp3play_stable.prx && test mp3play_stable.prx -nt main.c \
+            || { echo "::error::mp3play_stable.prx is older than main.c"; rc=1; }
+          echo "prx size: $(stat -c %s mp3play_stable.prx 2>/dev/null) bytes"
+          sha=$(sha256sum mp3play_stable.prx 2>/dev/null | cut -d' ' -f1)
+          echo "prx sha256: $sha"
+          echo "prx sha256: $sha" >> "$GITHUB_STEP_SUMMARY"
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+
       - name: Upload plugin
         if: always()
         uses: actions/upload-artifact@v4
@@ -39,5 +63,5 @@ jobs:
             build.log
 
       - name: Fail if build failed
-        if: steps.build.outputs.rc != '0'
+        if: steps.build.outputs.rc != '0' || steps.verify.outputs.rc != '0'
         run: exit 1

@@ -1,0 +1,7 @@
+# Build outputs: produced by CI (.github/workflows/build.yml), never committed.
+# A committed main.o / .prx is what made GitHub Actions package an old plugin.
+main.o
+*.o
+*.elf
+*.prx
+build.log
