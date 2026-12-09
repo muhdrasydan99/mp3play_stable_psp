@@ -33,6 +33,8 @@ Hold **NOTE** (the sound button next to the screen) and press:
 
 Everything can be changed in `mp3play.ini`. `SHUFFLE` is the displayed name; the old `RANDOM` value is still accepted in the config file. The last mode chosen with NOTE + SQUARE is remembered across sessions, so `MODE=` in the ini only applies when no saved state exists (or after deleting `mp3play_state.ini`).
 
+In SHUFFLE, pressing PLAY opens a **random** track instead of the first file in the folder; the whole folder is shuffled and every track plays once per round. Switching to SHUFFLE in the middle of a song keeps that song playing and shuffles the rest. The saved track position (`RESUME_LAST`) is not used in SHUFFLE, because it belongs to the old order.
+
 ## How to build (nothing to install on your PC)
 1. Create an account on github.com and click **New repository** (private is fine).
 2. Upload **everything** in this folder to that repository. Make sure the `.github` folder is included.

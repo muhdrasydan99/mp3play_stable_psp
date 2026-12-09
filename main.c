@@ -563,6 +563,21 @@ static void enter_random(void)
     g_pos = 0;
 }
 
+/* Start a shuffled session on a random track.  Right after a scan the current
+   track is just the first file in the folder, so enter_random() would always
+   open with that one.  The saved resume point belongs to a different file, so
+   it is dropped here: seeking the random track to a foreign byte offset would
+   make it start in the middle of the song. */
+static void start_shuffle_random(void)
+{
+    if (g_count <= 0) return;
+    shuffle_perm();
+    g_pos = 0;
+    g_cur = g_perm[0];
+    g_resume_pending = 0;
+    g_resume_rel[0] = 0;
+}
+
 static void scan_all(void)
 {
     g_count = 0;
@@ -947,7 +962,13 @@ static int music_thread(SceSize args, void *argp)
 
         m = g_mode;
         if (scanned && m != last_mode) {
-            if (m == MODE_SHUFFLE) enter_random();
+            if (m == MODE_SHUFFLE) {
+                /* A track that is already loaded stays at the head of the new
+                   order, so switching mode mid-song does not jump.  With
+                   nothing open yet, SHUFFLE starts on a random track. */
+                if (P.open) enter_random();
+                else        start_shuffle_random();
+            }
             else if (last_mode == MODE_SHUFFLE) g_pos = g_cur;
             last_mode = m;
         }
