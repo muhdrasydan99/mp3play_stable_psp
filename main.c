@@ -385,10 +385,11 @@ static char g_title[48];
 static SceIoDirent g_de[MAX_DEPTH + 1];
 static int  g_fails;
 
-/* Tiny state file with the mode and the last track from the previous session.
-   It is read after mp3play.ini, so a saved value wins; delete the file to fall
-   back to the ini.  Any I/O error is ignored: the plugin still runs with the
-   ini values if the file cannot be read or written. */
+/* Tiny state file with the volume, the mode and the last track from the
+   previous session.  It is read after mp3play.ini, so a saved value wins;
+   delete the file to fall back to the ini.  Any I/O error is ignored: the
+   plugin still runs with the ini values if the file cannot be read or
+   written. */
 static void load_state(void)
 {
     static char buf[256];
@@ -411,7 +412,12 @@ static void load_state(void)
         if (line[0] && line[strlen(line) - 1] == '\r')
             line[strlen(line) - 1] = 0;
 
-        if (!strncmp(line, "MODE=", 5) && cfg.remember_mode) {
+        if (!strncmp(line, "VOL=", 4)) {
+            int v = atoi(line + 4);
+            if (v < 0) v = 0;
+            if (v > 100) v = 100;
+            cfg.volume = v;             /* last volume wins over VOLUME= */
+        } else if (!strncmp(line, "MODE=", 5) && cfg.remember_mode) {
             const char *v = line + 5;
             if (!strcasecmp(v, "LOOP")) cfg.mode = MODE_LOOP;
             else if (!strcasecmp(v, "SHUFFLE") || !strcasecmp(v, "RANDOM")) cfg.mode = MODE_SHUFFLE;
@@ -612,16 +618,17 @@ static struct {
 static short g_acc[2][OUT_SAMPLES * 2] __attribute__((aligned(64)));
 static int g_accn, g_accbuf, g_audio_on, g_audio_hz;
 
-/* Persist mode and, when enabled, the current track and byte position.  Only
-   the music thread calls this, so it never seeks the file while a read is in
-   flight.  g_playpos is maintained by the decoder loop, which keeps this free
-   of any extra file I/O on the audio path. */
+/* Persist the volume, the mode and, when enabled, the current track and byte
+   position.  Only the music thread calls this, so it never seeks the file
+   while a read is in flight.  g_playpos is maintained by the decoder loop,
+   which keeps this free of any extra file I/O on the audio path. */
 static void save_state(void)
 {
     char b[192];
     int n = 0, fd;
     const char *m;
 
+    n += snprintf(b + n, sizeof(b) - n, "VOL=%d\n", g_vol);
     if (cfg.remember_mode) {
         m = (g_mode == MODE_LOOP) ? "LOOP" :
             (g_mode == MODE_SHUFFLE) ? "SHUFFLE" : "NORMAL";
@@ -1339,11 +1346,13 @@ static int ctrl_thread(SceSize args, void *argp)
                         if (g_vol < 100) g_vol += 5;
                         if (g_vol > 100) g_vol = 100;
                         set_status("VOL %d", g_vol);
+                        g_save_req = 1;     /* music thread persists it */
                     }
                     if (fire(b, prev, cfg.b_vdown, &h_dn, 1)) {
                         if (g_vol > 0) g_vol -= 5;
                         if (g_vol < 0) g_vol = 0;
                         set_status("VOL %d", g_vol);
+                        g_save_req = 1;     /* music thread persists it */
                     }
                     if (fire(b, prev, cfg.b_mode, &h_dummy, 0)) {
                         static const char *const mn[3] = { "MODE NORMAL", "MODE LOOP", "MODE SHUFFLE" };
