@@ -165,6 +165,7 @@ PSP_NO_CREATE_MAIN_THREAD();
 
 #define CFG_PATH     "ms0:/seplugins/mp3play.ini"
 #define LOG_PATH     "ms0:/seplugins/mp3play_log.txt"
+#define STATE_PATH   "ms0:/seplugins/mp3play_state.ini"
 
 #define MAX_TRACKS   4096            /* raise together with POOL_SIZE if needed */
 #define POOL_SIZE    (160 * 1024)    /* bytes of relative file paths            */
@@ -200,6 +201,7 @@ typedef struct {
     char dir[128];
     u32  b_play, b_next, b_prev, b_vup, b_vdown, b_mode, b_show, b_hold;
     int  volume, mode, autostart, prio, overlay_sec, log;
+    int  remember_mode, resume_last, stop_at_end;
 } Cfg;
 
 static Cfg cfg;
@@ -234,6 +236,9 @@ static void cfg_defaults(void)
     cfg.prio = 0x18;
     cfg.overlay_sec = 3;
     cfg.log = 0;
+    cfg.remember_mode = 1;
+    cfg.resume_last = 1;
+    cfg.stop_at_end = 1;
 }
 
 static u32 parse_buttons(const char *s)
@@ -312,6 +317,9 @@ static void parse_line(char *line)
     }
     else if (!strcasecmp(k, "AUTOSTART"))       cfg.autostart = atoi(v) ? 1 : 0;
     else if (!strcasecmp(k, "LOG"))             cfg.log = atoi(v) ? 1 : 0;
+    else if (!strcasecmp(k, "REMEMBER_MODE"))   cfg.remember_mode = atoi(v) ? 1 : 0;
+    else if (!strcasecmp(k, "RESUME_LAST"))     cfg.resume_last = atoi(v) ? 1 : 0;
+    else if (!strcasecmp(k, "STOP_AT_END"))     cfg.stop_at_end = atoi(v) ? 1 : 0;
     else if (!strcasecmp(k, "OVERLAY_SECONDS")) {
         cfg.overlay_sec = atoi(v);
         if (cfg.overlay_sec < 0) cfg.overlay_sec = 0;
@@ -348,6 +356,7 @@ static void load_cfg(void)
 /* ----------------------------------------------------------------- globals */
 static volatile int g_cfg_ready, g_exit, g_suspend, g_idle, g_locked;
 static volatile int g_state = ST_STOP, g_mode = MODE_NORMAL, g_vol = 60;
+static int  g_end_stop;                 /* stopped at the end of the list  */
 static volatile u32 g_show_until;
 static u32  g_capt_fb[2];               /* framebuffers kept painted           */
 static u32  g_capt_t[2];                /* time each of them was painted       */
@@ -359,6 +368,12 @@ static char g_stat[CAPT_CHARS + 1];     /* temporary status text (VOL/MODE...) *
 static volatile u32 g_stat_until;       /* status shown until this time        */
 static volatile u32 g_text_id;          /* bumped when the caption text changes*/
 static char g_drawn[2][CAPT_CHARS + 1]; /* text currently on each framebuffer  */
+static char g_resume_rel[REL_MAX + 1];  /* track to resume on the next play    */
+static char g_last_rel[REL_MAX + 1];    /* track playing when state was saved  */
+static u32  g_resume_pos;               /* byte offset inside that file        */
+static int  g_resume_pending;           /* seek once when that track opens     */
+static u32  g_playpos;                  /* current byte offset in the file     */
+static volatile int g_save_req;         /* ask the music thread to save state  */
 static SceUID g_ev = -1, g_music = -1, g_ctrl = -1, g_cbthr = -1;
 
 static char g_pool[POOL_SIZE];
@@ -369,6 +384,46 @@ static volatile int g_pos, g_cur;
 static char g_title[48];
 static SceIoDirent g_de[MAX_DEPTH + 1];
 static int  g_fails;
+
+/* Tiny state file with the mode and the last track from the previous session.
+   It is read after mp3play.ini, so a saved value wins; delete the file to fall
+   back to the ini.  Any I/O error is ignored: the plugin still runs with the
+   ini values if the file cannot be read or written. */
+static void load_state(void)
+{
+    static char buf[256];
+    SceUID fd;
+    int n;
+    char *p;
+
+    fd = sceIoOpen(STATE_PATH, PSP_O_RDONLY, 0);
+    if (fd < 0) return;
+    n = sceIoRead(fd, buf, sizeof(buf) - 1);
+    sceIoClose(fd);
+    if (n <= 0) return;
+    buf[n] = 0;
+
+    p = buf;
+    while (*p) {
+        char *line = p;
+        while (*p && *p != '\n') p++;
+        if (*p) *p++ = 0;
+        if (line[0] && line[strlen(line) - 1] == '\r')
+            line[strlen(line) - 1] = 0;
+
+        if (!strncmp(line, "MODE=", 5) && cfg.remember_mode) {
+            const char *v = line + 5;
+            if (!strcasecmp(v, "LOOP")) cfg.mode = MODE_LOOP;
+            else if (!strcasecmp(v, "SHUFFLE") || !strcasecmp(v, "RANDOM")) cfg.mode = MODE_SHUFFLE;
+            else if (!strcasecmp(v, "NORMAL")) cfg.mode = MODE_NORMAL;
+        } else if (cfg.resume_last && !strncmp(line, "TRACK=", 6)) {
+            strncpy(g_resume_rel, line + 6, REL_MAX);
+            g_resume_rel[REL_MAX] = 0;
+        } else if (cfg.resume_last && !strncmp(line, "POS=", 4)) {
+            g_resume_pos = (u32)strtol(line + 4, NULL, 10);
+        }
+    }
+}
 
 static void logmsg(const char *fmt, ...)
 {
@@ -511,6 +566,20 @@ static void scan_all(void)
     if (g_count > 1) qsort(g_off, g_count, sizeof(g_off[0]), cmp_off);
     init_identity();
     g_pos = g_cur = 0;
+
+    /* Start on the track saved in the state file, if it is still there. */
+    if (g_resume_rel[0]) {
+        int i;
+        for (i = 0; i < g_count; i++)
+            if (!strcmp(g_pool + g_off[i], g_resume_rel)) break;
+        if (i < g_count) {
+            g_pos = g_cur = i;
+            g_resume_pending = (g_resume_pos > 0);
+        } else {
+            logmsg("resume track gone: %s", g_resume_rel);
+        }
+        g_resume_rel[0] = 0;
+    }
     logmsg("scan: %d tracks, pool %d bytes", g_count, g_pool_used);
 }
 
@@ -542,6 +611,56 @@ static struct {
    samples that are currently being played and sounds like constant crackle. */
 static short g_acc[2][OUT_SAMPLES * 2] __attribute__((aligned(64)));
 static int g_accn, g_accbuf, g_audio_on, g_audio_hz;
+
+/* Persist mode and, when enabled, the current track and byte position.  Only
+   the music thread calls this, so it never seeks the file while a read is in
+   flight.  g_playpos is maintained by the decoder loop, which keeps this free
+   of any extra file I/O on the audio path. */
+static void save_state(void)
+{
+    char b[192];
+    int n = 0, fd;
+    const char *m;
+
+    if (cfg.remember_mode) {
+        m = (g_mode == MODE_LOOP) ? "LOOP" :
+            (g_mode == MODE_SHUFFLE) ? "SHUFFLE" : "NORMAL";
+        n += snprintf(b + n, sizeof(b) - n, "MODE=%s\n", m);
+    }
+    if (cfg.resume_last && g_last_rel[0]) {
+        n += snprintf(b + n, sizeof(b) - n, "TRACK=%s\nPOS=%u\n",
+                      g_last_rel, (unsigned)g_playpos);
+    }
+    if (n <= 0) return;
+    fd = sceIoOpen(STATE_PATH, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+    if (fd < 0) return;
+    sceIoWrite(fd, b, n);
+    sceIoClose(fd);
+}
+
+/* The last track of the list finished while STOP_AT_END is on: park the
+   player at the top of the list instead of wrapping straight into the first
+   track.  Playback stops here (the music thread releases the audio channel on
+   the next turn), the position is rewound already, so the next PLAY starts
+   the list again from the first track without any other bookkeeping. */
+static void stop_at_list_end(void)
+{
+    g_end_stop = 1;
+    g_pos = 0;
+    if (g_mode == MODE_SHUFFLE) shuffle_perm();   /* a fresh order next time */
+    g_cur = (g_mode == MODE_SHUFFLE) ? g_perm[0] : 0;
+    g_fails = 0;
+    g_resume_pending = 0;
+    g_state = ST_STOP;
+    /* The next session resumes at the top of the list, not near the end of
+       the file that has just finished. */
+    strncpy(g_last_rel, g_pool + g_off[g_cur], REL_MAX);
+    g_last_rel[REL_MAX] = 0;
+    g_playpos = 0;
+    save_state();
+    set_status("END OF LIST");
+    logmsg("end of list, stopped at track 0");
+}
 
 static void set_title(const char *rel)
 {
@@ -671,11 +790,26 @@ static int open_track(void)
     } else {
         sceIoLseek32(P.fd, 0, PSP_SEEK_SET);
     }
+
+    /* Continue the track from where the previous session stopped.  Start a
+       little before the remembered byte so minimp3 can find the next frame
+       header even if the offset landed inside a frame. */
+    if (g_resume_pending) {
+        long start = (long)g_resume_pos - 4096;
+        g_resume_pending = 0;
+        if (start < 0) start = 0;
+        sceIoLseek32(P.fd, start, PSP_SEEK_SET);
+    }
+
     P.have = P.pos = P.eof = P.pend = 0;
     P.open = 1;
     mp3dec_init(&P.dec);
+    g_playpos = (u32)sceIoLseek32(P.fd, 0, PSP_SEEK_CUR);
+    strncpy(g_last_rel, rel, REL_MAX);
+    g_last_rel[REL_MAX] = 0;
     set_title(rel);
     show_overlay();
+    save_state();               /* remember this track for the next session */
     return 0;
 }
 
@@ -721,6 +855,7 @@ static int step(void)
         return 0;
     }
     P.pos += info.frame_bytes;
+    g_playpos += info.frame_bytes;
     if (n > 0) {
         if (!hz_ok(info.hz) || info.channels < 1 || info.channels > 2) return -1;
         P.pend = n;
@@ -745,11 +880,19 @@ static int music_thread(SceSize args, void *argp)
         int m;
 
         if (g_suspend) {
+            save_state();                   /* stop point for the next boot */
             audio_release();
             g_idle = 1;
             while (g_suspend && !g_exit) sceKernelDelayThread(30000);
             g_idle = 0;
             continue;
+        }
+
+        /* Mode changes only raise a flag in the ctrl thread; the save itself
+           is done here, where touching the file cannot race a read. */
+        if (g_save_req) {
+            g_save_req = 0;
+            save_state();
         }
 
         if (sceKernelPollEventFlag(g_ev, EV_PP | EV_NEXT | EV_PREV,
@@ -763,8 +906,15 @@ static int music_thread(SceSize args, void *argp)
             logmsg("event=0x%02X st=%d", (unsigned)res, g_state);
 
         if (res & EV_PP) {
-            if (g_state == ST_PLAY) { g_state = ST_PAUSE; audio_release(); }
-            else { g_state = ST_PLAY; logmsg("state=PLAY from pause"); }
+            if (g_state == ST_PLAY) {
+                g_state = ST_PAUSE;
+                audio_release();
+                save_state();               /* remember where playback stopped */
+            } else {
+                g_state = ST_PLAY;
+                g_end_stop = 0;         /* fresh play starts at the top */
+                logmsg("state=PLAY from pause");
+            }
         }
         if (g_state == ST_PLAY && !scanned) {
             scan_all();
@@ -773,9 +923,18 @@ static int music_thread(SceSize args, void *argp)
             if (g_count == 0) g_state = ST_STOP;
         }
         if ((res & (EV_NEXT | EV_PREV)) && scanned && g_count > 0) {
+            int was_end = g_end_stop;
+            g_end_stop = 0;
             finish_track();
             close_track();
-            advance((res & EV_NEXT) ? 1 : -1);
+            /* Stopped at the end of the list: the position is already at the
+               top, so NEXT starts the first track (PREV goes to the last). */
+            if (was_end && (res & EV_NEXT)) {
+                g_pos = 0;
+                g_cur = (g_mode == MODE_SHUFFLE) ? g_perm[0] : 0;
+            } else {
+                advance((res & EV_NEXT) ? 1 : -1);
+            }
             g_state = ST_PLAY;
         }
 
@@ -787,6 +946,9 @@ static int music_thread(SceSize args, void *argp)
         }
 
         if (g_state != ST_PLAY || g_count == 0) {
+            /* Parked at the end of the list: give the SRC channel back, the
+               same way a pause does, so the game can use it while we idle. */
+            if (g_end_stop) audio_release();
             sceKernelDelayThread(40000);
             continue;
         }
@@ -806,7 +968,13 @@ static int music_thread(SceSize args, void *argp)
                 finish_track();
                 close_track();
                 if (r > 0) {
-                    if (g_mode != MODE_LOOP) advance(1);
+                    if (g_mode == MODE_LOOP) {
+                        /* repeat the same track */
+                    } else if (cfg.stop_at_end && g_pos >= g_count - 1) {
+                        stop_at_list_end();
+                    } else {
+                        advance(1);
+                    }
                 } else {
                     logmsg("bad track %d", g_cur);
                     if (++g_fails >= g_count) { g_state = ST_STOP; g_fails = 0; }
@@ -817,6 +985,7 @@ static int music_thread(SceSize args, void *argp)
         }
     }
 
+    save_state();
     close_track();
     audio_release();
     return 0;
@@ -1121,6 +1290,7 @@ static int ctrl_thread(SceSize args, void *argp)
 
     for (i = 0; i < 40 && !g_exit && !ms_ready(); i++) sceKernelDelayThread(250000);
     load_cfg();
+    load_state();                       /* mode used in the previous session */
     g_vol = cfg.volume;
     g_mode = cfg.mode;
     if (g_music >= 0) sceKernelChangeThreadPriority(g_music, cfg.prio);
@@ -1178,6 +1348,7 @@ static int ctrl_thread(SceSize args, void *argp)
                     if (fire(b, prev, cfg.b_mode, &h_dummy, 0)) {
                         static const char *const mn[3] = { "MODE NORMAL", "MODE LOOP", "MODE SHUFFLE" };
                         g_mode = (g_mode + 1) % 3;
+                        g_save_req = 1;     /* music thread persists the mode */
                         set_status("%s", mn[g_mode]);
                     }
                     if (fire(b, prev, cfg.b_show, &h_dummy, 0))  { show_title(); }

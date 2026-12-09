@@ -1,4 +1,4 @@
-# Mp3PlayerStable (PSP 3000 + ARK-5)
+# Mp3PlayerStable (PSP 3000 + ARK)
 
 A background MP3 player plugin for the PSP, written from scratch with **stability** as the first priority.
 
@@ -11,6 +11,8 @@ Inspired by [MP3PlayerPlugin on GameBrew](https://www.gamebrew.org/wiki/MP3Playe
 - Software MP3 decoder (minimp3), so it never depends on `avcodec`/`audiocodec`/EDRAM, which are the usual source of conflicts with games.
 - Double-buffered audio output: new samples go into one buffer while the hardware is still reading the other, so audio does not crackle.
 - Supports up to **4096 tracks**. Subfolders are scanned and the list is sorted A-Z.
+- The last listening mode (NORMAL / LOOP / SHUFFLE) is saved to `ms0:/seplugins/mp3play_state.ini` and restored on the next session, so playback picks up in the same mode. Delete that file to fall back to `MODE=` in the ini.
+- `STOP_AT_END=1` (the default) makes NORMAL and SHUFFLE stop after the last track instead of wrapping straight into the first one. The list rewinds to the top, so pressing NOTE + CIRCLE starts the first track again (no second press needed). Set `STOP_AT_END=0` for the old endless wrap-around. LOOP is not affected because it repeats the current track.
 - The audio channel is released on pause or sleep. If a game is using the channel, the plugin waits and retries instead of crashing.
 - Broken or unusual files are skipped without killing the plugin.
 - Overlay is one line of small white text with a hard black shadow (no box) in the top-left corner. It is checked about every 1 ms through the uncached VRAM alias and repainted immediately when the game erases it or switches framebuffers. It can be turned off completely (`OVERLAY_SECONDS=0`).
@@ -29,7 +31,7 @@ Hold **NOTE** (the sound button next to the screen) and press:
 | NOTE + TRIANGLE | Show the song title again |
 | NOTE + SELECT | Lock / unlock controls |
 
-Everything can be changed in `mp3play.ini`. `SHUFFLE` is the displayed name; the old `RANDOM` value is still accepted in the config file.
+Everything can be changed in `mp3play.ini`. `SHUFFLE` is the displayed name; the old `RANDOM` value is still accepted in the config file. The last mode chosen with NOTE + SQUARE is remembered across sessions, so `MODE=` in the ini only applies when no saved state exists (or after deleting `mp3play_state.ini`).
 
 ## How to build (nothing to install on your PC)
 1. Create an account on github.com and click **New repository** (private is fine).
