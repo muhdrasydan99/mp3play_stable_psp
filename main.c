@@ -167,8 +167,8 @@ PSP_NO_CREATE_MAIN_THREAD();
 #define LOG_PATH     "ms0:/seplugins/mp3play_log.txt"
 #define STATE_PATH   "ms0:/seplugins/mp3play_state.ini"
 
-#define MAX_TRACKS   4096            /* raise together with POOL_SIZE if needed */
-#define POOL_SIZE    (160 * 1024)    /* bytes of relative file paths            */
+#define MAX_TRACKS   2048            /* raise together with POOL_SIZE if needed */
+#define POOL_SIZE    (64 * 1024)     /* bytes of relative file paths            */
 #define PATH_LEN     256
 #define REL_MAX      120             /* longest relative path we accept         */
 #define MAX_DEPTH    6
@@ -1380,9 +1380,17 @@ static int ctrl_thread(SceSize args, void *argp)
     g_mode = cfg.mode;
     if (g_music >= 0) sceKernelChangeThreadPriority(g_music, cfg.prio);
     if (cfg.log) {
-        SceUID f = sceIoOpen(LOG_PATH, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
-        if (f >= 0) sceIoClose(f);
-        logmsg("Mp3PlayerStable started (build %s %s), dir=%s", __DATE__, __TIME__, cfg.dir);
+        SceIoStat st;
+        int flags = PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND;
+        if (sceIoGetstat(LOG_PATH, &st) >= 0 && st.st_size > 16384)
+            flags = PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC;
+        {
+            SceUID f = sceIoOpen(LOG_PATH, flags, 0777);
+            if (f >= 0) sceIoClose(f);
+        }
+        logmsg("--- Mp3PlayerStable started (build %s %s), dir=%s", __DATE__, __TIME__, cfg.dir);
+        logmsg("objs: ev=0x%X music=0x%X ctrl=0x%X cb=0x%X",
+               (unsigned)g_ev, (unsigned)g_music, (unsigned)g_ctrl, (unsigned)g_cbthr);
     }
     g_cfg_ready = 1;
     logmsg("cfg ready, dir=%s log=%d", cfg.dir, cfg.log);
@@ -1482,8 +1490,8 @@ int module_start(SceSize args, void *argp)
 {
     (void)args; (void)argp;
     g_ev    = sceKernelCreateEventFlag("m3ev", 0, 0, NULL);
-    g_music = sceKernelCreateThread("m3music", music_thread, 0x18, 0x10000, 0, NULL);
-    g_ctrl  = sceKernelCreateThread("m3ctrl",  ctrl_thread,  0x1E, 0x4000, 0, NULL);
+    g_music = sceKernelCreateThread("m3music", music_thread, 0x18, 0x4000, 0, NULL);
+    g_ctrl  = sceKernelCreateThread("m3ctrl",  ctrl_thread,  0x1E, 0x2000, 0, NULL);
     g_cbthr = sceKernelCreateThread("m3cb",    cb_thread,    0x11, 0x1000, 0, NULL);
     if (g_music >= 0) sceKernelStartThread(g_music, 0, NULL);
     if (g_ctrl  >= 0) sceKernelStartThread(g_ctrl,  0, NULL);

@@ -33,6 +33,8 @@ Hold **NOTE** (the sound button next to the screen) and press:
 
 Everything can be changed in `mp3play.ini`. `SHUFFLE` is the displayed name; the old `RANDOM` value is still accepted in the config file. The last mode chosen with NOTE + SQUARE is remembered across sessions, so `MODE=` in the ini only applies when no saved state exists (or after deleting `mp3play_state.ini`).
 
+When **PSP5 REMAKE** is used as the ARK-5 custom launcher, pressing NOTE also makes the launcher save a screenshot (its own shortcut). The music combinations still work there; see *Known limitations*. In the patched PSP5 REMAKE build, turn off **Settings → Customize → Button Shortcuts → Screenshot Button** to stop launcher screenshots while still using NOTE for music.
+
 In SHUFFLE, pressing PLAY opens a **random** track instead of the first file in the folder; the whole folder is shuffled and every track plays once per round. Switching to SHUFFLE in the middle of a song keeps that song playing and shuffles the rest. The saved track position (`RESUME_LAST`) is not used in SHUFFLE, because it belongs to the old order.
 
 ## How to build (nothing to install on your PC)
@@ -42,16 +44,22 @@ In SHUFFLE, pressing PLAY opens a **random** track instead of the first file in 
 4. When it finishes, open the run and download **Artifacts > mp3play_stable**.
 5. If the build fails, open `build.log` or copy the error message and send it to me.
 
-## How to install
+## How to install (ARK-5, including the PSP5 REMAKE custom launcher)
 1. Copy `mp3play_stable.prx` and `mp3play.ini` to `ms0:/seplugins/`.
 2. Put your music in `ms0:/MUSIC` (subfolders are allowed).
-3. Edit `ms0:/seplugins/game.txt` (and `vsh.txt` if you want VSH playback):
+3. Add these two lines to `ms0:/SEPLUGINS/PLUGINS.TXT` (create the file if it does not exist):
    ```
-   ms0:/seplugins/mp3play_stable.prx 1
+   vsh, ms0:/SEPLUGINS/mp3play_stable.prx, on
+   game, ms0:/SEPLUGINS/mp3play_stable.prx, on
    ```
-4. Restart the PSP or launch the game.
+   - `vsh` loads the plugin in the XMB.
+   - `game` loads it in PSP/ISO games, homebrew apps, **and the PSP5 REMAKE custom launcher** (the launcher runs as a homebrew app). This is why both lines are needed: `vsh` alone only works in the XMB, not in the launcher or in games started from it.
+   - **Do not use `game.txt` / `vsh.txt`**: ARK-5 ignores them. If you already put the plugin there, either add the `PLUGINS.TXT` lines above or use ARK's one-time **Import Classic Plugins** option, which converts the old files into `PLUGINS.TXT`.
+   - `PLUGINS.TXT` is also read from the ARK folder (`ms0:/PSP/SAVEDATA/ARK_01234/PLUGINS.TXT`) if your setup keeps it there. Either location works; PSP5 REMAKE's **Settings > Plugins** reads and toggles the same entries.
+   - To also use the player in PS1/POPS games, add a third line with `pops, ms0:/SEPLUGINS/mp3play_stable.prx, on` (or use `all, ...` instead of the `vsh` + `game` pair).
+4. Restart the PSP or launch the game. In PSP5 REMAKE, **Settings > Plugins** should list `mp3play_stable.prx` as on.
 
-**Testing advice:** start with `game.txt` only, and remove any old music plugin lines from `game.txt` and `vsh.txt`. Never run two music plugins at the same time.
+**Testing advice:** remove any old music plugin lines from `PLUGINS.TXT` (and from legacy `game.txt` / `vsh.txt`), then start with the two lines above. Never run two music plugins at the same time.
 
 **After updating the plugin, delete `ms0:/seplugins/mp3play_state.ini` once.** The old file was written by the previous version and is still read, but starting from a fresh one guarantees the new keys (`VOL=`, `STOP_AT_END` behaviour) are written in the current format. If a state file cannot be read at startup (Memory Stick still busy), the plugin now retries for a few seconds and then **keeps the old file untouched** instead of overwriting it with defaults.
 
@@ -63,6 +71,7 @@ In SHUFFLE, pressing PLAY opens a **random** track instead of the first file in 
 ## Known limitations
 - MP3 only. ID3v2 tags are skipped; the title shown is the file name.
 - Button combinations are still seen by the game (the plugin does not filter input). Pick combinations that include NOTE to avoid conflicts.
+- In the PSP5 REMAKE launcher, NOTE is its screenshot shortcut, so pressing a NOTE combination there also saves a PNG in `PICTURE/PSP5` and shows a toast. The plugin still receives the combination and works normally. In the patched launcher, disable **Settings → Customize → Button Shortcuts → Screenshot Button** to turn those launcher screenshots off (the Control Center screenshot button still works). In games, NOTE does not trigger a launcher screenshot.
 - The overlay is drawn into the framebuffer that is currently displayed and checked about every 1 ms. If a game is so busy that the plugin thread gets no CPU, the text can disappear for a few milliseconds before it is painted again. A 100% fix would require hooking `sceDisplaySetFrameBuf`.
 - The fallback audio channel runs at a fixed 44.1 kHz, so 48 kHz / 22.05 kHz files play slightly fast or slow while it is active. Files at 44.1 kHz are exact. The overlay shows AUDIO ALT when the fallback is in use and AUDIO BUSY when no channel is free.
 - The code has been tested on real hardware (audio OK). On some games the overlay may still need tuning.
