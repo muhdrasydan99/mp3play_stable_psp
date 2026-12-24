@@ -1358,27 +1358,15 @@ static int ms_ready(void)
     return 1;
 }
 
-static void boot_mark(const char *msg)
-{
-    SceUID fd = sceIoOpen("ms0:/seplugins/mp3_boot.txt", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777);
-    if (fd >= 0) {
-        sceIoWrite(fd, msg, strlen(msg));
-        sceIoClose(fd);
-    }
-}
-
 static int ctrl_thread(SceSize args, void *argp)
 {
     SceCtrlData pad;
     u32 prev = 0, autostart_at = 0, last_pad = 0;
-    int h_up = 0, h_dn = 0, h_dummy = 0, i, ok, active = 0, pad_logged = 0;
+    int h_up = 0, h_dn = 0, h_dummy = 0, i, ok, active = 0;
     (void)args; (void)argp;
 
-    boot_mark("A:ctrl_start\n");
     for (i = 0; i < 40 && !g_exit && !ms_ready(); i++) sceKernelDelayThread(250000);
-    boot_mark("B:ms_ready\n");
     load_cfg();
-    boot_mark(cfg.log ? "C:cfg_log1\n" : "C:cfg_log0\n");
     /* Volume, mode and the last track come from the state file.  Right after a
        VSH reset or a game start the Memory Stick can still be busy, so retry
        for a few seconds before falling back to the ini values. */
@@ -1430,7 +1418,6 @@ static int ctrl_thread(SceSize args, void *argp)
             last_pad = now;
             memset(&pad, 0, sizeof(pad));
             if (sceCtrlPeekBufferPositive(&pad, 1) > 0) {
-                if (!pad_logged) { pad_logged = 1; boot_mark("D:pad_ok\n"); }
                 b = pad.Buttons;
                 if (g_locked) {
                     if (fire(b, prev, cfg.b_hold, &h_dummy, 0)) { g_locked = 0; set_status("UNLOCKED"); }
