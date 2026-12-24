@@ -10,7 +10,7 @@ LIBDIR = . $(PSPDEV)/psp/lib $(PSPSDK)/lib
 CC = psp-gcc
 CFLAGS = -O2 -G0 -Wall -fno-pic -fno-builtin-printf -pipe -D_PSP_FW_VERSION=660 $(addprefix -I,$(INCDIR))
 LDFLAGS = -q $(addprefix -L,$(LIBDIR)) -T$(PSPSDK)/lib/linkfile.prx -zmax-page-size=128
-LIBS = -lpspaudio -lpsppower -lpspdebug -lpspdisplay_driver -lpspctrl_driver -lpspmodinfo -lpspsdk -lpspkernel
+LIBS = -lpspaudio_driver -lpsppower_driver -lpspdebug -lpspdisplay_driver -lpspctrl_driver -lpspmodinfo -lpspsdk -lpspkernel
 
 all: $(TARGET).prx
 
