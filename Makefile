@@ -1,5 +1,5 @@
 TARGET = mp3play_stable
-OBJS = main.o
+OBJS = main.o audio_driver.o
 
 PSPDEV ?= /pspdev
 PSPSDK := $(shell psp-config --pspsdk-path)
@@ -15,6 +15,9 @@ LIBS = -lpspaudio_driver -lpsppower_driver -lpspdebug -lpspdisplay_driver -lpspc
 all: $(TARGET).prx
 
 main.o: main.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+audio_driver.o: audio_driver.S
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(TARGET).elf: $(OBJS)
