@@ -1490,8 +1490,8 @@ int module_start(SceSize args, void *argp)
 {
     (void)args; (void)argp;
     g_ev    = sceKernelCreateEventFlag("m3ev", 0, 0, NULL);
-    g_music = sceKernelCreateThread("m3music", music_thread, 0x18, 0x4000, 0, NULL);
-    g_ctrl  = sceKernelCreateThread("m3ctrl",  ctrl_thread,  0x1E, 0x2000, 0, NULL);
+    g_music = sceKernelCreateThread("m3music", music_thread, 0x18, 0x10000, 0, NULL);
+    g_ctrl  = sceKernelCreateThread("m3ctrl",  ctrl_thread,  0x1E, 0x4000, 0, NULL);
     g_cbthr = sceKernelCreateThread("m3cb",    cb_thread,    0x11, 0x1000, 0, NULL);
     if (g_music >= 0) sceKernelStartThread(g_music, 0, NULL);
     if (g_ctrl  >= 0) sceKernelStartThread(g_ctrl,  0, NULL);
